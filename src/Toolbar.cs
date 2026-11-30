@@ -1,5 +1,6 @@
 using System;
 using System.Drawing;
+using System.Globalization;
 using System.Windows.Forms;
 
 namespace Polya {
@@ -11,12 +12,13 @@ namespace Polya {
         static readonly string[] Fills={"","#EEE7FF","#F9DFE9","#DDF4EB","#E1EEFE","#FFF1C3"};
         static readonly string[] NoteFills={"#FFFFFF","#EEE7FF","#F9DFE9","#DDF4EB","#E1EEFE","#FFF1C3"};
         RectangleF strip;
+        float ToolStripStep() {return Math.Max(25,Math.Min(37,(screenW-140)/14f));}
+        float ToolStripWidth() {return ToolStripStep()*14+25;}
         void DrawToolStrip(Graphics g) {
-            float step=Math.Max(25,Math.Min(37,(screenW-140)/14f));
-            float width=step*14+25;
+            float step=ToolStripStep();
+            float width=ToolStripWidth();
             strip=R((screenW-width)/2,15,width,45);
-            Art.Round(g,R(strip.X,strip.Y+3,strip.Width,strip.Height),13,Color.FromArgb(17,31,28,51));
-            Art.Round(g,strip,13,Art.White,Art.Line);
+            Art.Round(g,strip,StudioTheme.PanelRadius,StudioTheme.Toolbar,Art.Line);
             Target(strip,()=>{});
             Func<int,RectangleF> slot=index=>R(strip.X+6+index*step+(index>0?6:0),strip.Y+5,step-2,35);
             // The separator keeps the tool lock distinct from drawing modes.
@@ -33,9 +35,9 @@ namespace Polya {
             Button(g,options,"background",null,()=>TogglePopup("background"),"Фон доски",active:popup=="background");
         }
         void ToolGlyph(Graphics g,RectangleF r,string icon,string name,string key,Action action,bool selected) {
-            if(selected||Hover(r)) Art.Round(g,r,10,selected?Art.C("#E6DDF8"):Art.Sidebar);
-            Art.Icon(g,icon,r.X+(r.Width-17)/2,r.Y+7,17,selected?Art.C("#454099"):Art.Ink);
-            if(key!=null) Art.Label(g,key,r.Right-11,r.Bottom-12,9,10,8,selected?Art.Purple:Art.Fade,false,StringAlignment.Center);
+            if(selected||Hover(r)) Art.Round(g,r,StudioTheme.ControlRadius,selected?Art.Purple:Art.Sidebar);
+            Art.Icon(g,icon,r.X+(r.Width-17)/2,r.Y+7,17,selected?Art.White:Art.Ink);
+            if(key!=null) Art.Label(g,key,r.Right-11,r.Bottom-12,9,10,8,selected?Art.White:Art.Muted,false,StringAlignment.Center);
             Target(r,action,name);
         }
         void DrawToolOptions(Graphics g) {
@@ -58,13 +60,14 @@ namespace Polya {
             }
             bool outline=Surface.Outline(kind), note=kind=="note", graph=kind=="graph";
             if(!outline&&!note&&!graph&&current==null) return;
-            var box=R(14,73,219,outline?Surface.Shape(kind)?312:254:current!=null?note||graph?159:99:105);
+            bool pressure=kind=="pen"&&current==null;
+            var box=R(14,73,219,outline?(Surface.Shape(kind)?312:254)+(pressure?50:0):current!=null?note||graph?159:99:105);
             if(popup=="background"||popup=="main"||popup=="boards") return;
             PopupBase(g,box,current==null?"Настройки инструмента":"Свойства объекта");
             float y=box.Y+37;
             if(outline||note||graph) {
                 string value=note?(current==null?surface.NoteColor:current.Color):(current==null?surface.Color:current.Color);
-                value=value??"#5F43CD";
+                value=value??surface.Color;
                 Palette(g,box.X,y,note?"Цвет заметки":"Обводка",note?NoteFills:swatches,value,chosen=>{
                     if(note&&String.IsNullOrEmpty(chosen)) return;
                     if(current!=null) surface.Style(m=>m.Color=chosen);
@@ -102,15 +105,13 @@ namespace Polya {
                     Target(r,()=>{if(current!=null)surface.Style(m=>m.Dash=style);else surface.Dash=style;},names[i]);
                 }
                 y+=50;
-                int opacity=current==null?surface.Opacity:current.Opacity??100;
-                SettingLabel(g,"Непрозрачность   "+opacity+"%",box.X,y);
-                int[] levels={25,50,75,100};
-                for(int i=0;i<levels.Length;i++) {
-                    int level=levels[i];var r=R(box.X+12+i*48,y+21,43,25);
-                    OptionBase(g,r,opacity==level);
-                    Art.Label(g,level+"%",r.X,r.Y,r.Width,r.Height,11,Art.Ink,false,StringAlignment.Center);
-                    Target(r,()=>{if(current!=null)surface.Style(m=>m.Opacity=level);else surface.Opacity=level;},"Непрозрачность "+level+"%");
+                if(pressure) {
+                    SettingLabel(g,"Толщина от нажима",box.X,y);
+                    Button(g,R(box.X+12,y+21,90,25),null,"От нажима",()=>SetPenPressure(true),active:tablet.Pressure);
+                    Button(g,R(box.X+108,y+21,93,25),null,"Постоянная",()=>SetPenPressure(false),active:!tablet.Pressure);
+                    y+=50;
                 }
+                DrawOpacity(g,box.X,y,current);
                 y+=54;
             }
             if(current!=null) {
@@ -147,25 +148,106 @@ namespace Polya {
             var next=surface.Selected.Copy();next.X+=24;next.Y+=24;surface.Add(next);
         }
         void SettingLabel(Graphics g,string title,float x,float y) {Art.Label(g,title,x+12,y,192,20,12,Art.Muted);}
-        void OptionBase(Graphics g,RectangleF r,bool active) { Art.Round(g,r,7,active?Art.Pale:Hover(r)?Art.Sidebar:Art.C("#F7F6FA")); }
+        void OptionBase(Graphics g,RectangleF r,bool active) { Art.Round(g,r,7,active?Art.Pale:Hover(r)?Art.Sidebar:StudioTheme.Background); }
         void Palette(Graphics g,float x,float y,string title,string[] colors,string value,Action<string> use) {
             SettingLabel(g,title,x,y);
             for(int i=0;i<colors.Length;i++) {
-                string color=colors[i];var r=R(x+12+i*32,y+23,26,26);
+                string color=colors[i];var r=R(x+12+i*28,y+23,24,26);
                 Art.Round(g,r,7,Hover(r)?Art.Pale:Art.White,color==value?Art.Purple:Art.Line);
-                var inner=R(r.X+3,r.Y+3,20,20);
+                var inner=R(r.X+3,r.Y+3,18,20);
                 if(String.IsNullOrEmpty(color)) {
-                    Art.Round(g,inner,5,Art.C("#F1EEF6"));
-                    Art.Stroke(g,Art.Fade,1.4f,r.X+7,r.Bottom-7,r.Right-7,r.Y+7);
+                    Art.Round(g,inner,4,Art.White,Art.Line);
+                    for(int row=0;row<3;row++) for(int col=0;col<3;col++)
+                        if((row+col)%2==0)Art.Fill(g,Art.Line,R(inner.X+1+col*5.5f,inner.Y+1+row*6,5.5f,6));
                 } else Art.Round(g,inner,5,Art.ColorOf(color,Art.Purple));
                 Target(r,()=>use(color),String.IsNullOrEmpty(color)?"Прозрачный":color);
             }
+            var custom=R(x+12+colors.Length*28,y+23,24,26);
+            bool picked=!String.IsNullOrEmpty(value)&&Array.IndexOf(colors,value)<0;
+            Art.Round(g,custom,6,Hover(custom)?Art.Pale:Art.White,picked?Art.Ink:Art.Line);
+            if(picked)Art.Round(g,R(custom.X+3,custom.Y+3,18,20),4,Art.ColorOf(value,Art.Ink));
+            else Art.Icon(g,"plus",custom.X+5,custom.Y+6,14,Art.Ink);
+            Target(custom,()=>PickCustomColor(title,value,use),"Свой цвет · "+title);
         }
+
+        Action<int> opacityApply;
+        RectangleF opacityTrack;
+        int opacityPreview;
+        void SetOpacityPointer(float x) {
+            opacityPreview=10+(int)Math.Round(90*Math.Max(0,Math.Min(1,(x-opacityTrack.Left)/opacityTrack.Width)));
+            Invalidate();
+        }
+        void DrawOpacity(Graphics g,float x,float y,Mark selected) {
+            int value=opacityApply!=null?opacityPreview:selected==null?surface.Opacity:selected.Opacity??100;
+            SettingLabel(g,"Непрозрачность   "+value+"%",x,y);
+            var track=R(x+17,y+30,181,4);
+            float knob=track.Left+track.Width*(value-10)/90f;
+            Art.Round(g,track,2,Art.Line);
+            if(knob>track.Left)Art.Round(g,R(track.Left,track.Top,knob-track.Left,track.Height),2,Art.Purple);
+            Art.Dot(g,Art.Purple,knob,track.Top+2,6);
+            var hit=R(track.Left-7,y+21,track.Width+14,28);
+            Target(hit,()=>{
+                opacityTrack=track;
+                opacityApply=next=>{
+                    if(selected==null)surface.Opacity=next;
+                    else if(surface.Selected==selected&&(selected.Opacity??100)!=next)surface.Style(m=>m.Opacity=next);
+                };
+                SetOpacityPointer(pointer.X);Capture=true;
+            },"Непрозрачность · перетащите ползунок");
+        }
+
+        void PickCustomColor(string title,string initial,Action<string> use) {
+            var sheet=new Sheet(title+" · свой цвет","Введите HEX или настройте каналы RGB",350,308);
+            Color start=Art.ColorOf(initial,Art.Ink);
+            var hex=sheet.Field(FormatColor(start),22,100,171);
+            hex.AccessibleName="HEX цвета";
+            var sample=sheet.Put(new DiagramPane{BackColor=Art.White},205,99,120,33);
+            Color preview=start;
+            sample.Render=(g,r)=>Art.Round(g,new RectangleF(1,1,r.Width-2,r.Height-2),6,preview,Art.Line);
+            string[] names={"Красный","Зелёный","Синий"};
+            int[] channels={start.R,start.G,start.B};
+            var sliders=new TrackBar[3];
+            bool updating=false;
+            for(int i=0;i<sliders.Length;i++) {
+                sheet.Caption(names[i],22,146+i*33,87);
+                sliders[i]=sheet.Put(new TrackBar{Maximum=255,Value=channels[i],TickStyle=TickStyle.None,AutoSize=false,
+                    SmallChange=1,LargeChange=16,AccessibleName=names[i]},108,146+i*33,216,25);
+            }
+            foreach(var slider in sliders)slider.ValueChanged+=(s,e)=>{
+                if(updating)return;
+                updating=true;
+                preview=Color.FromArgb(sliders[0].Value,sliders[1].Value,sliders[2].Value);
+                hex.Text=FormatColor(preview);sample.Invalidate();
+                updating=false;
+            };
+            hex.TextChanged+=(s,e)=>{
+                if(updating)return;
+                Color parsed;
+                if(!ParseColor(hex.Text,out parsed))return;
+                updating=true;preview=parsed;
+                sliders[0].Value=parsed.R;sliders[1].Value=parsed.G;sliders[2].Value=parsed.B;
+                sample.Invalidate();updating=false;
+            };
+            sheet.Footer("Применить",()=>{
+                Color parsed;
+                return ParseColor(hex.Text,out parsed)||sheet.Error("Введите шесть знаков HEX, например #245E99.");
+            });
+            sheet.OnBoard(this,result=>{if(result==DialogResult.OK){use(FormatColor(preview));Invalidate();}});
+        }
+        static string FormatColor(Color color) {return "#"+color.R.ToString("X2")+color.G.ToString("X2")+color.B.ToString("X2");}
+        static bool ParseColor(string text,out Color color) {
+            string value=(text??"").Trim().TrimStart('#');
+            int rgb;
+            color=Color.Empty;
+            if(value.Length!=6||!Int32.TryParse(value,NumberStyles.AllowHexSpecifier,CultureInfo.InvariantCulture,out rgb))return false;
+            color=Color.FromArgb(unchecked((int)0xff000000)|rgb);return true;
+        }
+
         void DrawToolPopup(Graphics g) {
             if(popup=="more") {
                 var more=R(strip.Right-274,strip.Bottom+9,274,220);
                 PopupBase(g,more,"На доску");
-                PopupRow(g,R(more.X+7,more.Y+38,261,32),"image","Вставить изображение · ⇧9",AddWorksheet);
+                PopupRow(g,R(more.X+7,more.Y+38,261,32),"image","Вставить фото или видео · ⇧9",AddWorksheet);
                 PopupRow(g,R(more.X+7,more.Y+73,261,32),"frame","Добавить кадр · F",AddFrame);
                 PopupRow(g,R(more.X+7,more.Y+108,261,32),"link","Встроенная страница",OpenPageEntry);
                 PopupRow(g,R(more.X+7,more.Y+143,261,32),"spark","Ровные контуры · ⇧X  "+(surface.Tidy?"✓":"○"),ToggleTidy,true);

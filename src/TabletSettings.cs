@@ -67,6 +67,15 @@ namespace Polya {
                 return true;
             }
         }
+        void SetPenPressure(bool enabled) {
+            if(tablet.Pressure==enabled)return;
+            var next=new TabletProfile{Pressure=enabled,EraserEnd=tablet.EraserEnd,Shortcuts=tablet.Shortcuts};
+            if(recoveryAllowed)try {
+                Directory.CreateDirectory(Path.GetDirectoryName(TabletPath));
+                WriteTabletProfile(TabletPath,next);
+            } catch(Exception) {Notice("Не удалось сохранить настройки нажима.");return;}
+            tablet=next;Invalidate();
+        }
         void ConfigureTablet() {
             var sheet=new Sheet("Графический планшет","Назначьте ту же комбинацию в драйвере планшета",465,562);
             var pressure=sheet.Put(new CheckBox{Text="Толщина от нажима Windows Ink",Checked=tablet.Pressure},22,96,415,25);

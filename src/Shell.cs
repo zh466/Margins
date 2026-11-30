@@ -36,7 +36,7 @@ namespace Polya {
         }
         void Navigate(ScreenPage next) {
             StopZoom();CloseCanvasPanel();CloseBrowser();
-            page=next;popup=null;fileOffset=0;
+            page=next;popup=null;fileOffset=0;libraryFocus=-1;
             Invalidate();
         }
         void TogglePopup(string name) {
@@ -61,12 +61,12 @@ namespace Polya {
             DrawBoardControls(g);
             DrawToolStrip(g);
             float zx=18,zy=screenH-54;
-            Art.Round(g,R(zx,zy,170,36),10,Art.White,Art.Line);
+            Art.Round(g,R(zx,zy,170,36),StudioTheme.PanelRadius,Art.White,Art.Line);
             BottomButton(g,R(zx+3,zy+2,32,32),"minus",null,()=>Zoom(1/1.2f),"Уменьшить");
             BottomButton(g,R(zx+35,zy+2,60,32),null,Math.Round(surface.Board.Zoom*100)+"%",()=>{surface.ResetZoom();ViewChanged();},"Масштаб 100%");
             BottomButton(g,R(zx+95,zy+2,32,32),"plus",null,()=>Zoom(1.2f),"Увеличить");
             BottomButton(g,R(zx+133,zy+2,30,32),"fit",null,()=>{surface.Fit();ViewChanged();},"Показать всю доску");
-            Art.Round(g,R(zx+180,zy,80,36),10,Art.White,Art.Line);
+            Art.Round(g,R(zx+180,zy,80,36),StudioTheme.PanelRadius,Art.White,Art.Line);
             RailIcon(g,R(zx+183,zy+1,36,34),"undo","Отменить · Ctrl+Z",()=>surface.Undo(false),false,!surface.CanUndo);
             RailIcon(g,R(zx+221,zy+1,36,34),"redo","Повторить · Ctrl+Y",()=>surface.Undo(true),false,!surface.CanRedo);
             Button(g,R(screenW-123,zy,36,36),"help",null,Help,"Горячие клавиши · F1");
@@ -108,7 +108,7 @@ namespace Polya {
             ChooseTool("select");
         }
         void PopupBase(Graphics g,RectangleF r,string title) {
-            Art.Round(g,R(r.X+1,r.Y+5,r.Width,r.Height),13,Color.FromArgb(25,37,20,70));
+            Art.Round(g,R(r.X+1,r.Y+5,r.Width,r.Height),13,Color.FromArgb(22,20,47,40));
             Art.Round(g,r,13,Art.White,Art.Line);
             Art.Label(g,title,r.X+14,r.Y+7,r.Width-28,29,14,Art.Ink,true);
             Target(r,()=>{});

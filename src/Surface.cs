@@ -13,18 +13,24 @@ namespace Polya {
         static readonly Bitmap measurement=new Bitmap(1,1);
         readonly List<string> lines=new List<string>();
         readonly float size,lineHeight;
+        readonly TextFormat format;
         readonly float width;
         string[] paragraphs;
         int paragraphIndex,offset;
         TextLayout(Mark mark) {
-            size=mark.Kind=="note"?15:16; lineHeight=size*1.44f;
+            format=mark.Format;
+            size=format!=null?format.Size:mark.Kind=="note"?15:16;
+            lineHeight=size*(format==null?1.44f:format.Leading);
             width=mark.W-(mark.Kind=="note"?38:42);
             paragraphs=(mark.Text??"").Replace("\r\n","\n").Replace('\r','\n').Split('\n');
+            if(format!=null&&format.List!=0)
+                for(int i=0;i<paragraphs.Length;i++)if(paragraphs[i].Length>0)
+                    paragraphs[i]=(format.List==1?"•  ":(i+1).ToString(CultureInfo.InvariantCulture)+".  ")+paragraphs[i];
         }
         void Ensure(int lineCount) {
             if(paragraphs==null||lines.Count>=lineCount)return;
             using(var g=Graphics.FromImage(measurement)) {
-                var font=Art.NoteFont(size);
+                var font=Art.BoardTextFont(format,size);
                 int maxLength=Math.Max(16,(int)(width/size*4));
                 while(paragraphIndex<paragraphs.Length&&lines.Count<lineCount) {
                     string paragraph=paragraphs[paragraphIndex];
@@ -66,8 +72,20 @@ namespace Polya {
             if(limit<=start)return;
             layout.Ensure(limit);
             int end=Math.Min(layout.lines.Count,limit);
-            var font=Art.NoteFont(layout.size);
-            for(int i=start;i<end;i++) Art.Label(g,layout.lines[i],x,y+i*layout.lineHeight,width,layout.lineHeight,layout.size,color,face:font);
+            var font=Art.BoardTextFont(layout.format,layout.size);
+            var align=layout.format==null?StringAlignment.Near:layout.format.Align==1?StringAlignment.Center:
+                layout.format.Align==2?StringAlignment.Far:StringAlignment.Near;
+            Color highlight=layout.format==null?Color.Transparent:Art.ColorOf(layout.format.Highlight,Color.Transparent);
+            if(highlight.A>0)highlight=Color.FromArgb(color.A,highlight);
+            for(int i=start;i<end;i++) {
+                float top=y+i*layout.lineHeight;
+                if(highlight.A>0&&layout.lines[i].Length>0) {
+                    float pixels=Math.Min(width,g.MeasureString(layout.lines[i],font).Width);
+                    float left=align==StringAlignment.Far?x+width-pixels:align==StringAlignment.Center?x+(width-pixels)/2:x;
+                    Art.Fill(g,highlight,new RectangleF(left,top,pixels,layout.lineHeight));
+                }
+                Art.Label(g,layout.lines[i],x,top,width,layout.lineHeight,layout.size,color,align:align,face:font);
+            }
         }
     }
 
@@ -255,8 +273,9 @@ namespace Polya {
         }
         public void ResetZoom() { PointF center=new PointF(Area.X+Area.Width/2,Area.Y+Area.Height/2); ZoomAt(1/Board.Zoom,center); }
         public void Fit() {
-            if(Board.Marks.Count==0) { Board.Zoom=1; Board.ViewX=Board.ViewY=0; return; }
-            var rect=Board.Marks.Select(m=>m.Bounds).Aggregate(RectangleF.Union);
+            var visible=Board.Marks.Where(m=>m.Kind!="link"||m==ActiveBrowserMark).Select(m=>m.Bounds).ToArray();
+            if(visible.Length==0) { Board.Zoom=1; Board.ViewX=Board.ViewY=0; return; }
+            var rect=visible.Aggregate(RectangleF.Union);
             Focus(rect,80,125);
         }
         public void Focus(RectangleF rect,float horizontal,float vertical) {
@@ -364,7 +383,8 @@ namespace Polya {
         }
         public void Add(Mark mark) { Record(null,mark,Board.Marks.Count); }
         public void Replace(Mark before,Mark after) { Record(before,after,Board.Marks.IndexOf(before)); }
-        public void Delete() { if(Selected!=null) Record(Selected,null,Board.Marks.IndexOf(Selected)); }
+        public void Delete() {Delete(Selected);}
+        public void Delete(Mark mark) {if(mark==null)return;int position=Board.Marks.IndexOf(mark);if(position>=0)Record(mark,null,position); }
         public void ClearSelection() { Selected=null; }
         public static bool Shape(string kind) {return kind=="ellipse"||kind=="rect"||kind=="diamond";}
         public static bool Outline(string kind) {return Shape(kind)||kind=="ink"||kind=="pen"||kind=="line"||kind=="arrow";}
@@ -389,7 +409,7 @@ namespace Polya {
                 }
                 Selected=hit;
                 if(Selected!=null) {
-                    if(shift&&Selected.Kind=="link") { if(PreviewLink!=null) PreviewLink(Selected); return; }
+                    if(shift&&(Selected.Kind=="link"||Selected.Kind=="text"&&Selected.Format!=null&&!String.IsNullOrEmpty(Selected.Format.Link))) { if(PreviewLink!=null) PreviewLink(Selected); return; }
                     drag="move"; ghost=Selected.Copy();
                 }
                 return;
@@ -550,19 +570,29 @@ namespace Polya {
             while(spacing<(pattern=="grid"?8:12)) spacing*=2;
             while(spacing>62) spacing/=2;
             if(paintPaper&&pattern=="grid")grid.Draw(g,Area,clip,paper,spacing,Area.X+Board.ViewX,Area.Y+Board.ViewY);
-            else if(paintPaper) Art.Fill(g,paper,clip);
+            else if(paintPaper) {
+                var paperState=g.Save();
+                g.SmoothingMode=SmoothingMode.None;
+                Art.Fill(g,paper,Area);
+                g.Restore(paperState);
+            }
             if(paintPaper&&(pattern=="dots"||pattern=="ruled")) {
                 using(var dots=new SolidBrush(Art.C("#D3D7DF"))) {
                     float left=Area.Left+Board.ViewX;
                     float top=Area.Top+Board.ViewY;
-                    int column=(int)Math.Floor((clip.Left-left)/spacing),row=(int)Math.Floor((clip.Top-top)/spacing);
-                    left+=spacing*column;
-                    top+=spacing*row;
+                    int firstColumn=(int)Math.Floor((clip.Left-left-2)/spacing);
+                    int lastColumn=(int)Math.Ceiling((clip.Right-left+2)/spacing);
+                    int firstRow=(int)Math.Floor((clip.Top-top-2)/spacing);
+                    int lastRow=(int)Math.Ceiling((clip.Bottom-top+2)/spacing);
                     if(pattern=="dots") {
-                        for(float x=left;x<clip.Right+1;x+=spacing)
-                            for(float y=top;y<clip.Bottom+1;y+=spacing) g.FillEllipse(dots,x-.9f,y-.9f,1.65f,1.65f);
+                        for(int column=firstColumn;column<=lastColumn;column++)
+                            for(int row=firstRow;row<=lastRow;row++)
+                                g.FillEllipse(dots,left+spacing*column-.9f,top+spacing*row-.9f,1.65f,1.65f);
                     } else using(var line=Art.Pen(System.Drawing.Color.FromArgb(47,92,96,109),.9f)) {
-                        for(float y=top;y<clip.Bottom+1;y+=spacing)g.DrawLine(line,clip.Left,y,clip.Right,y);
+                        for(int row=firstRow;row<=lastRow;row++) {
+                            float y=top+spacing*row;
+                            g.DrawLine(line,Area.Left,y,Area.Right,y);
+                        }
                     }
                 }
             }
@@ -589,7 +619,7 @@ namespace Polya {
             }
             DrawEraserTrail(g);
             var selection=drag=="move"||drag=="vertex"?ghost:Selected;
-            if(Tool=="select"&&selection!=null&&selection!=ActiveBrowserMark&&selection!=TextBeingEdited&&drag!="pen") {
+            if(Tool=="select"&&selection!=null&&selection.Kind!="link"&&selection!=ActiveBrowserMark&&selection!=TextBeingEdited&&drag!="pen") {
                 var box=selection.Bounds; box.Inflate(5/Board.Zoom,5/Board.Zoom);
                 using(var pen=Art.Pen(Art.Purple,1.2f/Board.Zoom)) {
                     pen.DashStyle=DashStyle.Dash; g.DrawRectangle(pen,box.X,box.Y,box.Width,box.Height);
@@ -658,13 +688,14 @@ namespace Polya {
             if(dash=="dot") pen.DashStyle=DashStyle.Dot;
             return pen;
         }
-        static void DrawMark(Graphics g,Mark m,RectangleF view) {
-            if(m.Cuts==null||m.Cuts.Length==0) {DrawMarkCore(g,m,view);return;}
+        static void DrawMark(Graphics g,Mark m,RectangleF view) {DrawMark(g,m,view,100);}
+        static void DrawMark(Graphics g,Mark m,RectangleF view,int coverage) {
+            if(m.Cuts==null||m.Cuts.Length==0) {DrawMarkCore(g,m,view,coverage);return;}
             var state=g.Save();
-            ApplyCuts(g,m,m.Cuts,view);DrawMarkCore(g,m,view);g.Restore(state);
+            ApplyCuts(g,m,m.Cuts,view);DrawMarkCore(g,m,view,coverage);g.Restore(state);
         }
-        static void DrawMarkCore(Graphics g,Mark m,RectangleF view) {
-            int opacity=m.Opacity??100;
+        static void DrawMarkCore(Graphics g,Mark m,RectangleF view,int coverage) {
+            int opacity=(m.Opacity??100)*coverage/100;
             var color=Fade(Art.ColorOf(m.Color,Art.Purple),opacity);
             float x=m.X,y=m.Y,w=m.W,h=m.H;
             if(m.Kind=="frame"||m.Kind=="task"||m.Kind=="image") {LessonArt.Draw(g,m);return;}
@@ -712,7 +743,15 @@ namespace Polya {
                 }
                 return;
             }
-            if(m.Kind=="note"||m.Kind=="link"||m.Kind=="attachment") {
+            if(m.Kind=="link")return;
+            if(BoardMedia.IsVideo(m)) {
+                Art.Round(g,m.Bounds,10,Art.C("#222222"));
+                float size=Math.Max(10,Math.Min(46,Math.Min(w,h)*.32f));
+                Art.Icon(g,"play",x+(w-size)/2,y+(h-size)/2-10,size,Art.White);
+                if(w>=200&&h>=130)Art.Label(g,"Двойной щелчок — воспроизвести",x+8,y+h*.64f,w-16,23,13,Art.White,false,StringAlignment.Center);
+                return;
+            }
+            if(m.Kind=="note"||m.Kind=="attachment") {
                 Art.Round(g,new RectangleF(x,y+3,w,h),12,System.Drawing.Color.FromArgb(12,35,29,68));
                 Art.Round(g,m.Bounds,12,m.Kind=="note"?Art.ColorOf(m.Color,Art.C("#FFF1C3")):Art.White,m.Kind=="note"?null:(Color?)Art.Line);
             }
@@ -722,31 +761,15 @@ namespace Polya {
                 Art.Label(g,"Двойной щелчок для сохранения файла",x+48,y+40,w-63,22,12,Art.Muted);
                 return;
             }
-            if(m.Kind=="link") {
-                if(m.PinnedWeb) {
-                    Art.Stroke(g,Art.Line,1,x,y+57,x+w,y+57);
-                    Art.Label(g,"Страница прикреплена · двойной щелчок — открыть",x+16,y+64,w-32,26,13,Art.Purple);
-                    if(!String.IsNullOrEmpty(m.WebImage)&&w>32&&h>105)
-                        DrawPinnedPage(g,m,new RectangleF(x+12,y+94,w-24,h-106));
-
-                }
-                Art.Round(g,new RectangleF(x+15,y+19,30,30),8,Art.Pale);
-                Art.Icon(g,"link",x+20,y+24,20,Art.Purple);
-                Art.Icon(g,"external",x+w-36,y+23,17,Art.Muted);
-                Art.Label(g,m.Title,x+53,y+16,w-92,26,14,Art.Ink,true);
-                Uri uri; string site=Uri.TryCreate(m.Text,UriKind.Absolute,out uri)?uri.Host:m.Text;
-                Art.Label(g,site,x+53,y+40,w-67,20,11,Art.Muted);
-                if(!m.PinnedWeb)Art.Label(g,"Двойной щелчок для просмотра",x+16,y+65,w-32,16,10,Art.Purple);
-                return;
-            }
             DrawBoardText(g,m,view,100);
         }
         static void DrawBoardText(Graphics g,Mark mark,RectangleF view,int opacity) {
+            if(mark.Format!=null)opacity=opacity*mark.Format.Alpha/100;
             bool note=mark.Kind=="note";
             float padX=note?19:21;
             if(!String.IsNullOrEmpty(mark.Title))
                 Art.Label(g,mark.Title,mark.X+padX,mark.Y+13,mark.W-padX*2,28,note?16:17,Fade(Art.Ink,opacity),true);
-            TextLayout.Draw(g,mark,mark.X+padX,mark.Y+(String.IsNullOrEmpty(mark.Title)?17:49),mark.W-padX*2,view,Fade(Art.Muted,opacity));
+            TextLayout.Draw(g,mark,mark.X+padX,mark.Y+(String.IsNullOrEmpty(mark.Title)?17:49),mark.W-padX*2,view,Fade(mark.Format==null?Art.Muted:mark.Format.Foreground(Art.Ink),opacity));
         }
     }
 }

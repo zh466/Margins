@@ -78,13 +78,13 @@ namespace Polya {
             control.Location=new Point(x,y);control.Size=new Size(w,h);Controls.Add(control);return control;
         }
         public TextBox Field(string text,int x,int y,int w) {
-            var input=new TextBox{Text=text??"",ForeColor=Art.Ink,BackColor=Art.C("#FAF9FC"),BorderStyle=BorderStyle.None,
+            var input=new TextBox{Text=text??"",ForeColor=Art.Ink,BackColor=StudioTheme.Background,BorderStyle=BorderStyle.None,
                 Location=new Point(10,7),Width=w-20};
             InputFrame(input,x,y,w,31);
             return input;
         }
         public RichTextBox Body(string text,int x,int y,int w,int h,bool readOnly=false) {
-            var body=new RichTextBox{Text=text??"",ForeColor=Art.Ink,BackColor=Art.C("#FAF9FC"),BorderStyle=BorderStyle.None,
+            var body=new RichTextBox{Text=text??"",ForeColor=Art.Ink,BackColor=StudioTheme.Background,BorderStyle=BorderStyle.None,
                 ReadOnly=readOnly,DetectUrls=false,WordWrap=true,AcceptsTab=false,ScrollBars=RichTextBoxScrollBars.Vertical,MaxLength=Int32.MaxValue};
             body.Location=new Point(10,8);body.Size=new Size(w-20,h-16);
             InputFrame(body,x,y,w,h);
@@ -128,7 +128,7 @@ namespace Polya {
             var state=g.Save();
             g.ScaleTransform(DrawingScale,DrawingScale);
             float width=Width/DrawingScale,height=Height/DrawingScale;
-            var fill=Enabled&&hovered?(primary?Art.C("#5236B7"):Art.Pale):BackColor;
+            var fill=Enabled&&hovered?(primary?StudioTheme.ActionHover:Art.Pale):BackColor;
             Art.Round(g,new RectangleF(1,1,width-2,height-2),9,fill,Focused?Art.Purple:primary?(Color?)null:Art.Line);
             Art.Label(g,Text,4,0,width-8,height,Text=="×"?21:13,Enabled?ForeColor:Art.Fade,true,StringAlignment.Center);
             g.Restore(state);
@@ -136,7 +136,7 @@ namespace Polya {
     }
     sealed class DiagramPane : Panel {
         public Action<Graphics,RectangleF> Render;
-        public DiagramPane() { DoubleBuffered=true; ResizeRedraw=true;BackColor=Art.C("#FAF9FD"); }
+        public DiagramPane() { DoubleBuffered=true; ResizeRedraw=true;BackColor=StudioTheme.Background; }
         protected override void OnPaint(PaintEventArgs e) {
             base.OnPaint(e);Art.Prepare(e.Graphics);
             if(Render!=null) Render(e.Graphics,new RectangleF(0,0,Width,Height));
@@ -283,13 +283,13 @@ namespace Polya {
             var sheet=new Sheet(subject=="physics"?"Физические постоянные":subject=="russian"?"Шпаргалки":"Справочник",Seed.Subject(subject),659,446);
             var list=sheet.Put(new ListBox{BorderStyle=BorderStyle.None,IntegralHeight=false,ForeColor=Art.Ink,DrawMode=DrawMode.OwnerDrawFixed,ItemHeight=36},22,104,232,271);
             var body=sheet.Body("",268,104,369,271,true);
-            body.BackColor=Art.C("#FAF9FD");
+            body.BackColor=StudioTheme.Background;
             list.DrawItem+=(s,e)=>{
                 if(e.Index<0) return;
                 Art.Prepare(e.Graphics);
                 bool selected=(e.State&DrawItemState.Selected)!=0;
                 var r=new RectangleF(e.Bounds.X+1,e.Bounds.Y+2,e.Bounds.Width-3,e.Bounds.Height-5);
-                Art.Round(e.Graphics,r,8,selected?Art.Pale:Art.C("#F7F6FB"));
+                Art.Round(e.Graphics,r,8,selected?Art.Pale:StudioTheme.Toolbar);
                 Art.Label(e.Graphics,rows[e.Index][0],r.X+10,r.Y,r.Width-18,r.Height,13,selected?Art.Purple:Art.Ink,selected);
             };
             list.Items.AddRange(rows.Select(row=>row[0]).ToArray());

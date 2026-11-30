@@ -104,7 +104,7 @@ namespace Polya {
             do {
                 var tile=work[0];
                 Build(tile,clock,milliseconds);
-                if(tile.Ready||tile.Image!=null&&!tile.ShowVector&&level==previous)
+                if(tile.Ready)
                     dirty=dirty.IsEmpty?tile.Bounds:RectangleF.Union(dirty,tile.Bounds);
                 if(tile.Ready) {
                     work.RemoveAt(0);
@@ -143,26 +143,48 @@ namespace Polya {
             var patches=new List<RasterBlitter.Patch>();
             var vector=new List<RectangleF>();
             foreach(var key in Keys(view,level)) {
-                Tile tile;
-                if(!tiles.TryGetValue(key,out tile))continue;
-                var visible=RectangleF.Intersect(tile.Bounds,view);
+                var visible=RectangleF.Intersect(World(key),view);
                 if(visible.IsEmpty)continue;
-                if(altered(visible)||tile.ShowVector) {
+                Tile tile;
+                if(!tiles.TryGetValue(key,out tile)||altered(visible)||tile.ShowVector) {
                     vector.Add(visible);
-                } else if(tile.Ready||previous==level)AddPatch(patches,tile,RectangleF.Empty);
-                else if(previous!=level) {
-                    bool found=false;
-                    foreach(var oldKey in Keys(visible,previous)) {
-                        Tile old;
-                        if(tiles.TryGetValue(oldKey,out old)&&old.Ready&&!old.ShowVector) {old.Use=++tick;AddPatch(patches,old,visible);found=true;}
-                    }
-                    if(!found) {if(tile.Image==null)vector.Add(visible);else AddPatch(patches,tile,RectangleF.Empty);}
+                    continue;
                 }
+                if(tile.Ready) {
+                    AddPatch(patches,tile,RectangleF.Empty);
+                    continue;
+                }
+                // Never show a tile midway through rendering. Reuse a prior zoom level
+                // only if its finished tiles cover this entire part of the view.
+                var prior=new List<Tile>();
+                if(previous!=level)foreach(var oldKey in Keys(visible,previous)) {
+                    Tile old;
+                    if(!tiles.TryGetValue(oldKey,out old)||!old.Ready||old.ShowVector) {
+                        prior.Clear();break;
+                    }
+                    prior.Add(old);
+                }
+                if(prior.Count==0)vector.Add(visible);
+                else foreach(var old in prior) {old.Use=++tick;AddPatch(patches,old,visible);}
             }
             compositor.Draw(g,patches,view,Source);
-            foreach(var rect in vector) {
-                var state=g.Save();g.SetClip(rect,CombineMode.Intersect);
-                direct(g,rect);g.Restore(state);
+            if(vector.Count==0)return;
+            // Draw all vector areas with one pixel-aligned clip. Adjacent dirty tiles
+            // must not apply opacity twice or leave a gap at a fractional boundary.
+            using(var clip=new Region()) {
+                clip.MakeEmpty();
+                var bounds=RectangleF.Empty;
+                foreach(var rect in vector) {
+                    var aligned=RasterBlitter.AlignWorldClip(g,rect);
+                    if(aligned.Width<=0||aligned.Height<=0)continue;
+                    clip.Union(aligned);
+                    bounds=bounds.IsEmpty?aligned:RectangleF.Union(bounds,aligned);
+                }
+                if(bounds.IsEmpty)return;
+                var state=g.Save();
+                g.SetClip(clip,CombineMode.Intersect);
+                direct(g,bounds);
+                g.Restore(state);
             }
         }
     }

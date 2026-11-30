@@ -208,11 +208,9 @@ namespace Polya {
             var item=LessonArt.Task(c.X-245,c.Y-125,490,250,"Задание","","");
             EditTask(item,edited=>{if(edited!=null){surface.Add(edited);ChooseTool("select");}});
         }
-        void AddWorksheet() {
+        async void AddWorksheet() {
             var file=FileSheet.PickImage(this);
-            if(file==null)return;
-            try {surface.Add(LessonArt.Worksheet(file,surface.Center()));ChooseTool("select");}
-            catch(Exception ex) {Prompts.Alert(this,"Изображение не открывается",ex.Message);}
+            if(file!=null)await AttachToBoard(file,surface.Board,surface.Center());
         }
         void EditTask(Mark item,Action<Mark> done) {
             var next=item.Copy();

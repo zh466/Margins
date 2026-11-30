@@ -1,4 +1,4 @@
-param([string]$Output = (Join-Path $PSScriptRoot 'Polya.exe'), [string]$WebViewSdk = '')
+param([string]$Output = (Join-Path $PSScriptRoot 'Margins-Studio.exe'), [string]$WebViewSdk = '')
 
 $ErrorActionPreference = 'Stop'
 $compiler = Join-Path $env:WINDIR 'Microsoft.NET\Framework64\v4.0.30319\csc.exe'
@@ -9,10 +9,10 @@ if (-not (Test-Path -LiteralPath $compiler)) {
     throw 'The .NET Framework C# compiler was not found.'
 }
 
-$source = @('Art.cs', 'BoardFonts.cs', 'BoardGrid.cs', 'CanvasGestures.cs', 'CanvasPanels.cs', 'CanvasBrowser.cs', 'LiveWebInk.cs', 'DriveSave.cs', 'TabletSettings.cs', 'Calculator.cs', 'PenInput.cs', 'Catalog.cs', 'Circuits.cs', 'Core.cs', 'DiagramEdit.cs', 'Dialogs.cs', 'FileSheets.cs', 'Lesson.cs', 'Main.cs', 'Program.cs', 'RasterBlitter.cs', 'SceneTiles.cs', 'Shell.cs', 'Surface.cs', 'Toolbar.cs', 'WorkspaceLayout.cs') |
+$source = @('Art.cs', 'StudioTheme.cs', 'BoardFonts.cs', 'BoardGrid.cs', 'BoardMedia.cs', 'CanvasGestures.cs', 'CanvasPanels.cs', 'TextEditor.cs', 'CanvasBrowser.cs', 'LiveWebInk.cs', 'DriveSave.cs', 'TabletSettings.cs', 'Calculator.cs', 'PenInput.cs', 'Catalog.cs', 'Circuits.cs', 'Core.cs', 'DiagramEdit.cs', 'Dialogs.cs', 'FileSheets.cs', 'Lesson.cs', 'Main.cs', 'Program.cs', 'RasterBlitter.cs', 'SceneTiles.cs', 'Shell.cs', 'Surface.cs', 'Toolbar.cs', 'WorkspaceLayout.cs') |
     ForEach-Object { Join-Path $PSScriptRoot $_ }
 $iconFile = Join-Path $PSScriptRoot 'polya.ico'
-$resources = @('Assistant-Regular.ttf','Assistant-SemiBold.ttf','SourceSans3-Regular.ttf','SourceSans3-Semibold.ttf','Assistant-OFL.txt','SourceSans3-OFL.txt') |
+$resources = @('Manrope-Regular.ttf','Manrope-SemiBold.ttf','Manrope-OFL.txt') |
     ForEach-Object { '/resource:' + (Join-Path $PSScriptRoot $_) + ',Polya.Font.' + $_ }
 if (-not $WebViewSdk) {
     $WebViewSdk = Join-Path $PSScriptRoot '.webview2'

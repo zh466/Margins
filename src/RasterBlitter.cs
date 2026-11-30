@@ -65,6 +65,13 @@ namespace Polya {
         }
         readonly IntPtr memory=CreateCompatibleDC(IntPtr.Zero);
         public void Dispose() {if(memory!=IntPtr.Zero)DeleteDC(memory);}
+        internal static RectangleF AlignWorldClip(Graphics g,RectangleF rect) {
+            var corners=new[]{rect.Location,new PointF(rect.Right,rect.Bottom)};
+            g.TransformPoints(CoordinateSpace.Device,CoordinateSpace.World,corners);
+            corners[0]=Point.Round(corners[0]);corners[1]=Point.Round(corners[1]);
+            g.TransformPoints(CoordinateSpace.World,CoordinateSpace.Device,corners);
+            return RectangleF.FromLTRB(corners[0].X,corners[0].Y,corners[1].X,corners[1].Y);
+        }
         public void Draw(Graphics g,List<Patch> patches,RectangleF view,RectangleF source) {
             if(patches.Count==0)return;
             var points=new[]{PointF.Empty,new PointF(1,1)};

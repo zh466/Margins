@@ -31,16 +31,10 @@ namespace Polya {
                 }
             }
         }
-        static readonly ResourceFace Latin=new ResourceFace("Assistant-Regular.ttf"),
-            LatinStrong=new ResourceFace("Assistant-SemiBold.ttf"),
-            Cyrillic=new ResourceFace("SourceSans3-Regular.ttf"),CyrillicStrong=new ResourceFace("SourceSans3-Semibold.ttf");
-        public static bool IsCyrillic(string text) {
-            if(String.IsNullOrEmpty(text))return true;
-            foreach(char c in text) if(c>='\u0400'&&c<='\u052F')return true;
-            return false;
-        }
-        public static Font Create(float size,bool bold,bool cyrillic) {
-            var face=cyrillic?(bold?CyrillicStrong:Cyrillic):(bold?LatinStrong:Latin);
+        static readonly ResourceFace Regular=new ResourceFace("Manrope-Regular.ttf"),
+            Strong=new ResourceFace("Manrope-SemiBold.ttf");
+        public static Font Create(float size,bool bold) {
+            var face=bold?Strong:Regular;
             if(face.Family!=null) {
                 var style=face.Family.IsStyleAvailable(FontStyle.Regular)?FontStyle.Regular:FontStyle.Bold;
                 return new Font(face.Family,size,style,GraphicsUnit.Pixel);

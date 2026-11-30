@@ -12,6 +12,7 @@ using System.Web.Script.Serialization;
 namespace Polya {
     public class Mark {
         public string Kind { get; set; }
+        public TextFormat Format {get;set;}
         public string Title { get; set; }
         public string Text { get; set; }
         public string Color { get; set; }
@@ -165,7 +166,6 @@ namespace Polya {
             math.Add(Mark.Make("heading",80,109,610,84,"Тригонометрия","Урок 01  /  Функции и единичная окружность"));
             math.Add(Mark.Make("graph",80,227,493,310,"Синусоида","sin(x)","#6548D8"));
             math.Add(Mark.Make("note",600,227,222,192,"Запомнить","sin² x + cos² x = 1\n\nУ синуса и косинуса\nпериод равен 2π.","#FFF1C3"));
-            math.Add(Mark.Make("link",600,443,222,94,"Тригонометрия","https://ru.wikipedia.org/wiki/Тригонометрия"));
             math.Add(Mark.Make("text",80,573,493,105,"Свойства синуса","Область определения — все действительные числа.\nМножество значений — от −1 до 1."));
             doc.Boards[1].Marks.AddRange(new []{
                 Mark.Make("heading",80,109,600,84,"Механика","Урок 01  /  Силы и движение"),
@@ -203,6 +203,7 @@ namespace Polya {
         public void Add(Mark mark) { Add(mark,++sequence); }
         void Add(Mark mark,long depth) {
             order.Add(mark,depth);
+            if(mark.Kind=="link")return;
             var area=Area(mark);
             if(IsLarge(area)) { large.Add(mark); return; }
             foreach(long key in Cells(area)) {
@@ -212,7 +213,7 @@ namespace Polya {
             }
         }
         public void Remove(Mark mark) {
-            if(!order.Remove(mark)||large.Remove(mark)) return;
+            if(!order.Remove(mark)||mark.Kind=="link"||large.Remove(mark)) return;
             foreach(long key in Cells(Area(mark))) {
                 var tile=tiles[key]; tile.Remove(mark);
                 if(tile.Count==0) tiles.Remove(key);
@@ -220,7 +221,7 @@ namespace Polya {
         }
         public void Replace(Mark old,Mark updated) { var depth=order[old]; Remove(old); Add(updated,depth); }
         public IEnumerable<Mark> Query(RectangleF rect) {
-            if(IsLarge(rect)) return order.Keys.Where(m=>Area(m).IntersectsWith(rect)).OrderBy(m=>order[m]);
+            if(IsLarge(rect)) return order.Keys.Where(m=>m.Kind!="link"&&Area(m).IntersectsWith(rect)).OrderBy(m=>order[m]);
             var hits=new HashSet<Mark>(large);
             foreach(long key in Cells(rect)) {
                 HashSet<Mark> tile;
@@ -245,16 +246,16 @@ namespace Polya {
         readonly string input;
         int pos;
         int nesting;
-        readonly bool degrees;
+        readonly double angleFactor;
         readonly double ans;
         readonly double? parameter;
-        Formula(string expr,bool deg,double previous,double? parameter) {
+        Formula(string expr,bool deg,double previous,double? parameter,double? customAngleFactor) {
             if(String.IsNullOrWhiteSpace(expr)||expr.Length>512) throw new FormatException("Введите выражение до 512 символов.");
             input=expr.ToLowerInvariant().Replace("−","-").Replace("×","*").Replace("÷","/").Replace("·","*").Replace("π"," pi ").Replace("²","^2").Replace("³","^3").Replace(',','.');
-            degrees=deg; ans=previous;this.parameter=parameter;
+            angleFactor=customAngleFactor??(deg?Math.PI/180:1); ans=previous;this.parameter=parameter;
         }
-        public static Func<double,double> Compile(string text,bool degrees=false,double ans=0,double? parameter=null) {
-            var p=new Formula(text,degrees,ans,parameter);
+        public static Func<double,double> Compile(string text,bool degrees=false,double ans=0,double? parameter=null,double? angleFactor=null) {
+            var p=new Formula(text,degrees,ans,parameter,angleFactor);
             var f=p.Sum();
             if(p.Peek()!='\0') throw new FormatException("Лишний символ: "+p.Peek());
             return f;
@@ -331,7 +332,7 @@ namespace Polya {
                 }
             }
             var arg=Parenthesized();
-            double factor=degrees?Math.PI/180:1;
+            double factor=angleFactor;
             switch(name) {
                 case "sin":return x=>Math.Sin(arg(x)*factor);
                 case "cos":return x=>Math.Cos(arg(x)*factor);

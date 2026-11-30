@@ -34,22 +34,31 @@ namespace Polya {
         }
         void PositionBrowser() {
             if(browserHost==null||resizingBrowser)return;
-            if(popup!=null){if(browserHost.Visible)browserHost.Hide();AlignWebInk();return;}
-            var bounds=browserMark.PinnedWeb?BrowserBounds():browserFloatingBounds;
+            if(popup!=null&&popup!="study"){if(browserHost.Visible)browserHost.Hide();AlignWebInk();return;}
+            var bounds=BrowserAnchored?BrowserBounds():browserFloatingBounds;
             if(bounds.IsEmpty) {
                 int width=(int)(Math.Min(620,screenW*.55f)*scale);
                 bounds=new Rectangle(ClientSize.Width-width-12,72,width,Math.Max(180,ClientSize.Height-84));
+                if(!BrowserAnchored)browserFloatingBounds=bounds;
             }
-            if(canvasPanel!=null&&bounds.IntersectsWith(canvasPanel.Bounds)) {
-                int available=canvasPanel.Left-24;
-                if(available>=bounds.Width)bounds.X=Math.Min(bounds.X,available-bounds.Width);
-                else {
-                    browserHost.Hide();AlignWebInk();return;
-                }
+            int gap=(int)Math.Round(12*scale);
+            int rightLimit=canvasPanel!=null?canvasPanel.Left-gap:
+                popup=="study"?ClientSize.Width-(int)Math.Ceiling(286*scale):ClientSize.Width;
+            if(browserFit==1&&!browserWasPinned&&!BrowserAnchored&&browserChrome!=null&&browserChrome.View.CoreWebView2!=null)
+                browserFloatingZoom=browserChrome.View.ZoomFactor;
+            browserFit=1;
+            if((canvasPanel!=null||popup=="study")&&bounds.Right>rightLimit) {
+                int left=Math.Min((int)Math.Round(244*scale),Math.Max(gap,rightLimit-(int)(275*scale)));
+                int room=Math.Max(1,rightLimit-left);
+                browserFit=Math.Min(1,room/(float)bounds.Width);
+                bounds.Width=Math.Max(1,(int)Math.Round(bounds.Width*browserFit));
+                bounds.Height=Math.Max(1,(int)Math.Round(bounds.Height*browserFit));
+                bounds.X=Math.Max(left,Math.Min(bounds.X,rightLimit-bounds.Width));
             }
-            if(browserHost.Bounds!=bounds)browserHost.Bounds=bounds;
-            float factor=BrowserContentScale();
-            if(browserChrome!=null)browserChrome.Apply(factor*scale,scale,factor*(browserMark.BrowserPageZoom??1),browserMark.PinnedWeb);
+            SetBrowserBounds(browserHost,bounds);
+            float factor=BrowserDisplayScale();
+            if(browserChrome!=null)browserChrome.Apply(factor*scale,scale,factor*(BrowserAnchored?browserMark.BrowserPageZoom??1:browserFloatingZoom),BrowserAnchored||browserFit<1);
+            browserWasPinned=BrowserAnchored;
             if(!browserHost.Visible)browserHost.Show();
             if(canvasPanel!=null)canvasPanel.BringToFront();
             AlignWebInk();
@@ -66,7 +75,7 @@ namespace Polya {
         void CloseBrowser() {
             var panel=browserHost;
             if(panel==null)return;
-            browserHost=null;browserMark=null;resizingBrowser=false;browserFloatingBounds=Rectangle.Empty;
+            browserHost=null;browserMark=null;resizingBrowser=false;browserFit=1;browserFloatingZoom=1;browserWasPinned=false;browserFloatingBounds=Rectangle.Empty;
             surface.ActiveBrowserMark=null;
             if(browserInk!=null){browserInk.Dispose();browserInk=null;}
             var webView=panel.Controls.OfType<WebView2>().FirstOrDefault();
@@ -83,9 +92,10 @@ namespace Polya {
             FinishText(true);
             var area=surface.ScreenRect(mark.Bounds);
             int left=Math.Max(4,Math.Min(ClientSize.Width-165,(int)((area.Left+18*surface.Board.Zoom)*scale)));
-            int top=Math.Max(65,(int)((area.Top+13*surface.Board.Zoom)*scale));
+            int top=Math.Max(113,(int)((area.Top+13*surface.Board.Zoom)*scale));
             top=Math.Min(ClientSize.Height-76,top);
             textMark=mark;
+            editingFormat=(mark.Format??new TextFormat()).Copy();
             textInput=new RichTextBox {
                 BorderStyle=BorderStyle.None,DetectUrls=false,MaxLength=Int32.MaxValue,WordWrap=true,
                 Font=new Font("Segoe UI",Math.Max(8,12*surface.Board.Zoom*scale),GraphicsUnit.Point),
@@ -95,14 +105,15 @@ namespace Polya {
                 Text=mark.Text??""
             };
             textInput.KeyDown+=(s,e)=>{
+                if(TextFormatShortcut(e))return;
                 if(e.KeyCode==Keys.Escape||e.Control&&e.KeyCode==Keys.Enter) {
                     e.SuppressKeyPress=true;
                     FinishText(e.KeyCode!=Keys.Escape);
                 }
             };
             textInput.TextChanged+=(s,e)=>RecordSession();
-            textInput.LostFocus+=(s,e)=>FinishText(true);
-            Controls.Add(textInput);textInput.BringToFront();textInput.Focus();textInput.SelectionStart=textInput.TextLength;
+            Controls.Add(textInput);textInput.BringToFront();
+            CreateTextBar();TextStyleChanged();textInput.Focus();textInput.SelectionStart=textInput.TextLength;
             surface.TextBeingEdited=mark;Invalidate();
         }
         void FinishText(bool save) {
@@ -110,43 +121,50 @@ namespace Polya {
             if(editor==null)return;
             var mark=textMark;
             var content=editor.Text;
+            var format=editingFormat;
             var font=editor.Font;
-            textInput=null;textMark=null;surface.TextBeingEdited=null;
+            textInput=null;textMark=null;editingFormat=null;surface.TextBeingEdited=null;
+            if(textMenu!=null){textMenu.Dispose();textMenu=null;}
+            if(textBar!=null){textBar.Dispose();textBar=null;}
             editor.Dispose();font.Dispose();
             if(!save)RecordSession();
-            if(save&&(!String.IsNullOrWhiteSpace(content)||!String.IsNullOrWhiteSpace(mark.Title))&&mark.Text!=content) {
-                var next=mark.Copy();next.Text=content;
+            if(save&&String.IsNullOrWhiteSpace(content)&&String.IsNullOrWhiteSpace(mark.Title))surface.Delete(mark);
+            if(save&&(!String.IsNullOrWhiteSpace(content)||!String.IsNullOrWhiteSpace(mark.Title))&&(mark.Text!=content||!Art.SameTextFormat(mark.Format,format))) {
+                var next=mark.Copy();next.Text=content;next.Format=format;
                 CommitEditedMark(mark,next);
             }
             Invalidate();
         }
 
         async void OpenWebPage(Mark mark) {
-            Uri address;
-            if(!Dialogs.Url(mark.Text,out address))return;
-            var holder=new Panel{BackColor=Art.White};
-            var ink=new LiveWebInk(this);
+            bool video=BoardMedia.IsVideo(mark);
+            Uri address=BoardMedia.PlayerAddress;
+            if(!video&&!Dialogs.Url(mark.Text,out address))return;
+            var holder=new BrowserPanel{BackColor=Art.White};
+            var ink=video?null:new LiveWebInk(this);
             var header=new FlowLayoutPanel{Dock=DockStyle.Top,Height=(int)(55*scale),WrapContents=false,AutoScroll=true,BackColor=Art.Sidebar};
             var browser=new WebView2{Dock=DockStyle.Fill};
-            var loading=new Label{Dock=DockStyle.Fill,TextAlign=ContentAlignment.MiddleCenter,Text="Загрузка страницы…"};
+            var loading=new Label{Dock=DockStyle.Fill,TextAlign=ContentAlignment.MiddleCenter,Text=video?"Открываю видео…":"Загрузка страницы…"};
             var close=new SheetButton("×",false){Width=39,Height=35,AccessibleName="Закрыть страницу"};
             var back=new SheetButton("Назад",false){Width=76,Height=35};
             var capture=new SheetButton("На доску",false){Width=91,Height=35,Enabled=false};
             var pin=new SheetButton(mark.PinnedWeb?"Открепить":"Закрепить",false){Width=91,Height=35};
             var annotate=new SheetButton("Рисовать",false){Width=86,Height=35,Enabled=false};
+            var inkStyle=new SheetButton("Перо",false){Width=65,Height=35,Enabled=false,AccessibleName="Настройки пера"};
             var undoInk=new SheetButton("↶",false){Width=31,Height=35,Enabled=false,AccessibleName="Отменить линию на странице"};
             bool hasDocument=false;
             var move=new Label{Text="⠿",Width=29,Height=35,TextAlign=ContentAlignment.MiddleCenter,Cursor=Cursors.SizeAll,
                 AccessibleName="Переместить браузер"};
             tips.SetToolTip(move,"Перетащить браузер");
-            header.Controls.AddRange(new Control[]{close,move,back,pin,annotate,undoInk,capture});
-            AddBrowserMoveHandle(move,holder,mark,browser);
+            header.Controls.AddRange(video?new Control[]{close}:new Control[]{close,move,back,pin,annotate,inkStyle,undoInk,capture});
+            if(!video)AddBrowserMoveHandle(move,holder,mark,browser);
             pin.Click+=(s,e)=>{
                 if(browserMark.PinnedWeb) {
+                    browserFloatingBounds=BrowserBounds();
+                    browserFloatingZoom=browserMark.BrowserPageZoom??1;
                     StoreBrowser(mark,m=>{m.PinnedWeb=false;m.W=285;m.H=94;});
-                    browserFloatingBounds=holder.Bounds;
                     PositionCanvasPanel();
-                } else PinBrowser(mark,holder.Bounds,browser.Source??address);
+                } else PinBrowser(mark,browserFloatingBounds,browser.Source??address);
                 pin.Text=browserMark.PinnedWeb?"Открепить":"Закрепить";
             };
             string currentPage=address.AbsoluteUri;
@@ -159,9 +177,9 @@ namespace Polya {
                 AlignWebInk();ink.LoadStrokes(strokes,legacy);AlignWebInk();
                 undoInk.Enabled=ink.CanUndo;
             };
-            ink.Commit+=strokes=>{
+            if(ink!=null)ink.Commit+=strokes=>{
                 if(!browserMark.PinnedWeb||!surface.Board.Marks.Contains(browserMark))
-                    PinBrowser(browserMark,holder.Bounds,new Uri(currentPage));
+                    PinBrowser(browserMark,browserMark.PinnedWeb?holder.Bounds:browserFloatingBounds,new Uri(currentPage));
                 StoreBrowser(browserMark,m=>{
                     var all=m.WebStrokes==null?new System.Collections.Generic.Dictionary<string,Mark[]>():
                         new System.Collections.Generic.Dictionary<string,Mark[]>(m.WebStrokes);
@@ -175,6 +193,10 @@ namespace Polya {
                 ink.SetMode(!ink.Drawing);
                 annotate.Text=ink.Drawing?"Указатель":"Рисовать";
                 AlignWebInk();
+            };
+            inkStyle.Click+=(s,e)=>{
+                if(!ink.Drawing)annotate.PerformClick();
+                ChooseTool("pen");Invalidate();
             };
             close.Click+=(s,e)=>CloseBrowser();
             back.Click+=(s,e)=>{if(browser.CanGoBack)browser.GoBack();};
@@ -207,10 +229,11 @@ namespace Polya {
             browserHost=holder;browserMark=mark;browserInk=ink;surface.ActiveBrowserMark=mark;
             browserChrome=new BrowserChrome(holder,header,browser,move);
             Controls.Add(holder);holder.BringToFront();
-            AddBrowserGrip(holder,mark,browser);PositionBrowser();Invalidate();
+            if(!video)AddBrowserGrip(holder,mark,browser);
+            PositionBrowser();Invalidate();
             try {
-                var profile=recoveryAllowed?Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),"Polya","WebView2"):
-                    Path.Combine(Path.GetTempPath(),"Margins-WebView2-QA");
+                var profile=recoveryAllowed?Path.Combine(ProfileRoot,"WebView2"):
+                    Path.Combine(Path.GetTempPath(),"Margins-Studio-WebView2-QA");
                 var environment=await CoreWebView2Environment.CreateAsync(null,profile);
                 if(holder.IsDisposed)return;
                 await browser.EnsureCoreWebView2Async(environment);
@@ -222,9 +245,14 @@ namespace Polya {
                 web.PermissionRequested+=(s,e)=>e.State=CoreWebView2PermissionState.Deny;
                 web.DownloadStarting+=(sender,args)=>{args.Handled=true;args.Cancel=true;};
                 web.NewWindowRequested+=(s,e)=>e.Handled=true;
-                web.NavigationStarting+=(s,e)=>{Uri target;e.Cancel=!Dialogs.Url(e.Uri,out target);};
+                if(video) {
+                    web.Settings.AreDevToolsEnabled=false;
+                    web.Settings.AreDefaultContextMenusEnabled=false;
+                    BoardMedia.ServePlayer(web,mark);
+                }
+                web.NavigationStarting+=(s,e)=>{Uri target;e.Cancel=video?e.Uri!=address.AbsoluteUri:!Dialogs.Url(e.Uri,out target);};
                 web.SourceChanged+=(sender,args)=>{
-                    if(holder.IsDisposed||browserHost!=holder)return;
+                    if(video||holder.IsDisposed||browserHost!=holder)return;
                     Uri url;
                     if(Dialogs.Url(web.Source,out url)) {
                         currentPage=url.AbsoluteUri;
@@ -235,14 +263,14 @@ namespace Polya {
                     if(holder.IsDisposed||browserHost!=holder)return;
                     if(!e.IsSuccess&&(hasDocument||e.WebErrorStatus==CoreWebView2WebErrorStatus.OperationCanceled))return;
                     hasDocument=e.IsSuccess;
-                    capture.Enabled=annotate.Enabled=e.IsSuccess;
-                    if(e.IsSuccess) {loading.Visible=false;browser.Visible=true;loadPageInk();}
+                    capture.Enabled=inkStyle.Enabled=annotate.Enabled=e.IsSuccess;
+                    if(e.IsSuccess) {loading.Visible=false;browser.Visible=true;if(!video)loadPageInk();}
                     else {browser.Visible=false;loading.Visible=true;loading.Text="Не удалось открыть страницу. Проверьте адрес и подключение.";}
                 };
                 PositionBrowser();
                 web.Navigate(address.AbsoluteUri);
             } catch(Exception) {
-                if(!holder.IsDisposed)loading.Text="Встроенный просмотр недоступен. Проверьте установку Microsoft Edge WebView2 Runtime.";
+                if(!holder.IsDisposed)loading.Text=video?"Не удалось открыть видео. Проверьте файл и WebView2.":"Встроенный просмотр недоступен. Проверьте установку Microsoft Edge WebView2 Runtime.";
             }
         }
     }

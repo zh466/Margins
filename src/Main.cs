@@ -2,6 +2,8 @@ using System;
 using System.Collections.Generic;
 using System.Diagnostics;
 using System.Drawing;
+using System.Drawing.Drawing2D;
+using System.Drawing.Imaging;
 using System.Globalization;
 using System.IO;
 using System.Linq;
@@ -11,6 +13,15 @@ using System.Windows.Forms;
 namespace Polya {
     sealed partial class Workspace : Form {
         readonly Surface surface=new Surface();
+        Bitmap frame;
+        bool browserLayoutQueued;
+        protected override CreateParams CreateParams {
+            get {
+                var parameters=base.CreateParams;
+                parameters.Style|=0x02000000; // WS_CLIPCHILDREN
+                return parameters;
+            }
+        }
         readonly List<HitTarget> hits=new List<HitTarget>();
         readonly ToolTip tips=new ToolTip{InitialDelay=600,ReshowDelay=150};
         readonly Timer recoveryTimer=new Timer{Interval=1800};
@@ -19,7 +30,8 @@ namespace Polya {
         float targetZoom;
         PointF zoomAnchor;
         long zoomFrame;
-        static readonly string RecoveryPath=Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),"Polya","session.polya");
+        static readonly string ProfileRoot=Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),"Margins Studio");
+        static readonly string RecoveryPath=Path.Combine(ProfileRoot,"session.polya");
         Notebook doc;
         string path,status="Готово к работе";
         bool dirty,firstLayout=true,recoveryAllowed;
@@ -29,11 +41,11 @@ namespace Polya {
         PointF pointer=new PointF(-1,-1);
         bool pointerSeen;
         string lastTip;
-        readonly string[] swatches={"#5F43CD","#292339","#16836A","#2766AC","#BA3E60","#C56A1B"};
+        readonly string[] swatches={"#292826","#168542","#C93138","#236DB3","#C7700A","#5F43CD"};
         sealed class HitTarget { public RectangleF Rect; public Action Action; public string Tip; }
         public Workspace(string openPath=null,bool allowRecovery=true) {
             recoveryAllowed=allowRecovery;
-            Text="Поля";
+            Text="Margins Studio";
             Font=new Font("Segoe UI",10);
             Icon=Icon.ExtractAssociatedIcon(Application.ExecutablePath);
             StartPosition=FormStartPosition.CenterScreen;
@@ -41,8 +53,8 @@ namespace Polya {
             using(var display=CreateGraphics()) scale=Math.Max(1,display.DpiX/96f);
             MinimumSize=new Size(Math.Min((int)(965*scale),work.Width),Math.Min((int)(675*scale),work.Height));
             ClientSize=new Size(Math.Min((int)(1440*scale),work.Width-36),Math.Min((int)(865*scale),work.Height-65));
-            KeyPreview=true; DoubleBuffered=true; ResizeRedraw=true;
-            SetStyle(ControlStyles.UserPaint|ControlStyles.AllPaintingInWmPaint|ControlStyles.OptimizedDoubleBuffer,true);
+            KeyPreview=true; ResizeRedraw=true;
+            SetStyle(ControlStyles.UserPaint|ControlStyles.AllPaintingInWmPaint|ControlStyles.Opaque,true);
             doc=Seed.Create(true);
             if(recoveryAllowed&&String.IsNullOrEmpty(openPath)&&File.Exists(RecoveryPath)) {
                 try { doc=Notebook.Read(RecoveryPath); status="Локальная копия восстановлена"; firstLayout=false; }
@@ -101,9 +113,11 @@ namespace Polya {
         }
         List<Mark> SnapshotMarks(Board board) {
             var marks=new List<Mark>(board.Marks);
-            if(board!=surface.Board||textInput==null||textMark==null||
-                (String.IsNullOrWhiteSpace(textInput.Text)&&String.IsNullOrWhiteSpace(textMark.Title)))return marks;
-            var copy=textMark.Copy();copy.Text=textInput.Text;TextLayout.Fit(copy);
+            if(board!=surface.Board||textInput==null||textMark==null)return marks;
+            if(String.IsNullOrWhiteSpace(textInput.Text)&&String.IsNullOrWhiteSpace(textMark.Title)) {
+                marks.Remove(textMark);return marks;
+            }
+            var copy=textMark.Copy();copy.Text=textInput.Text;copy.Format=editingFormat.Copy();TextLayout.Fit(copy);
             int index=marks.IndexOf(textMark);
             if(index>=0)marks[index]=copy;else marks.Add(copy);
             return marks;
@@ -142,7 +156,7 @@ namespace Polya {
             base.OnFormClosing(e);
         }
         protected override void Dispose(bool disposing) {
-            if(disposing) { CloseCanvasPanel();CloseBrowser();surface.Cancel();surface.ReleaseRaster();recoveryTimer.Dispose();zoomTimer.Dispose();renderTimer.Dispose();lessonTimer.Dispose();tips.Dispose(); }
+            if(disposing) { CloseCanvasPanel();CloseBrowser();surface.Cancel();surface.ReleaseRaster();if(frame!=null){frame.Dispose();frame=null;}recoveryTimer.Dispose();zoomTimer.Dispose();renderTimer.Dispose();lessonTimer.Dispose();tips.Dispose(); }
             base.Dispose(disposing);
         }
         RectangleF R(float x,float y,float w,float h) { return new RectangleF(x,y,w,h); }
@@ -164,8 +178,39 @@ namespace Polya {
             }
         }
         protected override void OnPaint(PaintEventArgs e) {
-            LayoutUi(e.Graphics);PositionCanvasPanel();
-            var g=e.Graphics; g.SetClip(e.ClipRectangle,System.Drawing.Drawing2D.CombineMode.Intersect);g.ScaleTransform(scale,scale); Art.Prepare(g);
+            var damaged=Rectangle.Intersect(e.ClipRectangle,ClientRectangle);
+            if(damaged.Width<=0||damaged.Height<=0)return;
+            if(frame==null||frame.Size!=ClientSize||frame.HorizontalResolution!=e.Graphics.DpiX||frame.VerticalResolution!=e.Graphics.DpiY) {
+                if(frame!=null)frame.Dispose();
+                frame=new Bitmap(ClientSize.Width,ClientSize.Height,PixelFormat.Format32bppRgb);
+                frame.SetResolution(e.Graphics.DpiX,e.Graphics.DpiY);
+                damaged=ClientRectangle;
+            }
+            LayoutUi(e.Graphics);
+            QueueBrowserLayout();
+            PositionTextBar();
+            using(var g=Graphics.FromImage(frame)) {
+                g.SetClip(damaged);
+                Art.Fill(g,Art.White,damaged);
+                g.ScaleTransform(scale,scale);
+                Art.Prepare(g);
+                DrawFrame(g);
+            }
+            var present=e.Graphics.Save();
+            e.Graphics.InterpolationMode=InterpolationMode.NearestNeighbor;
+            e.Graphics.PixelOffsetMode=PixelOffsetMode.Half;
+            e.Graphics.DrawImage(frame,damaged,damaged,GraphicsUnit.Pixel);
+            e.Graphics.Restore(present);
+        }
+        void QueueBrowserLayout() {
+            if((browserHost==null&&canvasPanel==null)||browserLayoutQueued||!IsHandleCreated||IsDisposed)return;
+            browserLayoutQueued=true;
+            BeginInvoke(new Action(()=>{
+                browserLayoutQueued=false;
+                if(!IsDisposed)PositionCanvasPanel();
+            }));
+        }
+        void DrawFrame(Graphics g) {
             hits.Clear();
             if(page!=ScreenPage.Board) { DrawLibrary(g); return; }
             if(presenting) {
@@ -181,13 +226,13 @@ namespace Polya {
         void Target(RectangleF rect,Action run,string tip=null) { hits.Add(new HitTarget{Rect=rect,Action=run,Tip=tip}); }
         void Button(Graphics g,RectangleF rect,string icon,string label,Action run,string tip=null,bool primary=false,bool active=false,bool disabled=false) {
             Color fg=primary?Art.White:active?Art.Purple:disabled?Art.Fade:Art.Ink;
-            var fill=primary?(Hover(rect)?Art.C("#5134BC"):Art.Purple):active?Art.Pale:Hover(rect)&&!disabled?Art.Sidebar:Art.White;
-            Art.Round(g,rect,8,fill,primary||active?null:(Color?)Art.Line);
+            var fill=primary?(Hover(rect)?StudioTheme.ActionHover:Art.Purple):active?Art.Pale:Hover(rect)&&!disabled?Art.Sidebar:Art.White;
+            Art.Round(g,rect,StudioTheme.ControlRadius,fill,primary||active?null:(Color?)Art.Line);
             if(label==null) Art.Icon(g,icon,rect.X+(rect.Width-19)/2,rect.Y+(rect.Height-19)/2,19,fg);
             else {
-                float x=rect.X+12;
+                float x=rect.X+(icon==null?6:12);
                 if(icon!=null) { Art.Icon(g,icon,x,rect.Y+(rect.Height-18)/2,18,fg); x+=24; }
-                Art.Label(g,label,x,rect.Y,rect.Right-x-7,rect.Height,13,fg,true,icon==null?StringAlignment.Center:StringAlignment.Near);
+                Art.Label(g,label,x,rect.Y,rect.Right-x-(icon==null?6:7),rect.Height,13,fg,true,icon==null?StringAlignment.Center:StringAlignment.Near);
             }
             if(!disabled) Target(rect,run,tip);
         }
@@ -252,9 +297,10 @@ namespace Polya {
         }
         protected override void OnMouseDown(MouseEventArgs e) {
             base.OnMouseDown(e);
+            if(penId!=0)return;
             FinishText(true);
             Focus();
-            var at=Logical(e.Location); var control=At(at);
+            var at=Logical(e.Location);pointer=at;pointerSeen=true;var control=At(at);
             if(e.Button==MouseButtons.Left&&control!=null&&e.Clicks==1) {control.Action();Invalidate();return;}
             if(page!=ScreenPage.Board) return;
             if(presenting) return;
@@ -262,7 +308,7 @@ namespace Polya {
             if(popup!=null) {popup=null; Invalidate(); return;}
             if(!surface.Area.Contains(at)||control!=null&&e.Button==MouseButtons.Left) return;
             if(e.Button==MouseButtons.Right) {CanvasMenu(e.Location);return;}
-            if(e.Button==MouseButtons.Left&&e.Clicks>1) surface.OnDouble(at);
+            if(e.Button==MouseButtons.Left&&e.Clicks>1&&surface.Tool=="select") surface.OnDouble(at);
             else if(e.Button==MouseButtons.Left||e.Button==MouseButtons.Middle) {
                 surface.OnDown(at,e.Button==MouseButtons.Middle,(ModifierKeys&Keys.Shift)!=0);
                 if(surface.Dragging) Capture=true;
@@ -271,8 +317,10 @@ namespace Polya {
         }
         protected override void OnMouseMove(MouseEventArgs e) {
             base.OnMouseMove(e);
+            if(penId!=0)return;
             var previous=pointer; var old=At(previous);
             pointer=Logical(e.Location); pointerSeen=true; var target=At(pointer);
+            if(opacityApply!=null) {SetOpacityPointer(pointer.X);return;}
             if(surface.Dragging) {
                 var changed=surface.Track(pointer,(ModifierKeys&Keys.Shift)!=0);
                 if(!changed.IsEmpty)Dirty(changed);
@@ -290,6 +338,12 @@ namespace Polya {
         }
         protected override void OnMouseUp(MouseEventArgs e) {
             base.OnMouseUp(e);
+            if(penId!=0)return;
+            if(opacityApply!=null) {
+                SetOpacityPointer(Logical(e.Location).X);
+                var apply=opacityApply;opacityApply=null;
+                Capture=false;apply(opacityPreview);Invalidate();return;
+            }
             if(surface.Dragging) {
                 bool inking=surface.Inking;
                 surface.OnUp(Logical(e.Location),(ModifierKeys&Keys.Shift)!=0);
@@ -298,7 +352,8 @@ namespace Polya {
         }
         protected override void OnMouseCaptureChanged(EventArgs e) {
             base.OnMouseCaptureChanged(e);
-            if(!Capture&&surface.Dragging) {surface.Cancel(); Invalidate();}
+            if(!Capture&&opacityApply!=null){opacityApply=null;Invalidate();}
+            if(penId==0&&!Capture&&surface.Dragging) {surface.Cancel(); Invalidate();}
         }
         protected override void OnMouseLeave(EventArgs e) { base.OnMouseLeave(e); pointerSeen=false; Invalidate(); }
         protected override void OnMouseWheel(MouseEventArgs e) {
@@ -313,7 +368,8 @@ namespace Polya {
             if(e.KeyCode==Keys.Escape&&browserHost!=null&&canvasPanel==null&&popup==null) {
                 CloseBrowser();e.SuppressKeyPress=true;return;
             }
-            if(textInput!=null&&textInput.Focused||canvasPanel!=null&&canvasPanel.ContainsFocus)return;
+            if(textInput!=null&&e.Control&&e.KeyCode==Keys.S){Save(e.Shift);e.SuppressKeyPress=true;return;}
+            if(textInput!=null&&(textInput.Focused||textBar!=null&&textBar.ContainsFocus)||canvasPanel!=null&&canvasPanel.ContainsFocus)return;
             if(presenting) {
                 if(e.KeyCode==Keys.Escape) EndPresentation();
                 else if(e.KeyCode==Keys.Right||e.KeyCode==Keys.Space||e.KeyCode==Keys.PageDown) StepLesson(1);
@@ -337,7 +393,7 @@ namespace Polya {
                     case Keys.N: NewNotebook(); break;
                     case Keys.D:
                         if(e.Shift)Drive();else DuplicateSelected();break;
-                    case Keys.V: if(!PasteLink())return;break;
+                    case Keys.V: if(!PasteBoardContent())return;break;
                     default:return;
                 }
             } else switch(e.KeyCode>=Keys.NumPad0&&e.KeyCode<=Keys.NumPad9?(Keys)((int)Keys.D0+(int)e.KeyCode-(int)Keys.NumPad0):e.KeyCode) {
@@ -413,7 +469,7 @@ namespace Polya {
                 CommitEditedMark(mark,next);
             };
             switch(mark.Kind) {
-                case "attachment":SaveAttachment(mark);return;
+                case "attachment":if(BoardMedia.IsVideo(mark))OpenWebPage(mark);else SaveAttachment(mark);return;
                 case "diagram":DiagramEdit.Properties(this,mark,done);return;
                 case "task":EditTask(mark,done);return;
                 case "frame":
@@ -431,7 +487,7 @@ namespace Polya {
             if(next==null) return;
             bool added=!surface.Board.Marks.Contains(mark);
             if(next.Kind=="text"||next.Kind=="note") TextLayout.Fit(next);
-            if(added&&next.Kind=="link") {ChooseTool("select");Preview(next);return;}
+            if(added&&next.Kind=="link") {ChooseTool("select");OpenBoardAddress(new Uri(next.Text),new PointF(mark.X,mark.Y));return;}
             if(added) {surface.Add(next);if(!surface.KeepTool||mark.Kind=="graph"||mark.Kind=="trig") surface.Tool="select";}
             else surface.Replace(mark,next);
             Invalidate();
@@ -456,17 +512,44 @@ namespace Polya {
             var point=surface.Center();
             EditMark(Mark.Make("link",point.X,point.Y,285,94));
         }
-        bool PasteLink() {
-            Uri uri;
+        bool PasteBoardContent() {
             try {
-                if(!Clipboard.ContainsText()||!Dialogs.Url(Clipboard.GetText().Trim(),out uri))return false;
-            } catch(System.Runtime.InteropServices.ExternalException) {return false;}
-            var origin=surface.World(new PointF(surface.Area.Width*.24f,surface.Area.Height*.32f));
-            var mark=Mark.Make("link",origin.X,origin.Y,285,94,uri.Host,uri.AbsoluteUri);
-            ChooseTool("select");Preview(mark);
-            return true;
+                if(Clipboard.ContainsImage()) {
+                    using(var image=Clipboard.GetImage())
+                    using(var copy=new MemoryStream()) {
+                        image.Save(copy,ImageFormat.Png);copy.Position=0;
+                        surface.Add(LessonArt.Worksheet(copy,surface.Center(),"Изображение"));
+                    }
+                    ChooseTool("select");return true;
+                }
+                if(Clipboard.ContainsFileDropList()) {
+                    InsertBoardFiles(Clipboard.GetFileDropList().Cast<string>(),surface.Board,surface.Center());
+                    return true;
+                }
+                Uri address;
+                if(Clipboard.ContainsText()&&Dialogs.Url(Clipboard.GetText().Trim(),out address)) {
+                    OpenBoardAddress(address,surface.Center());return true;
+                }
+            } catch(Exception ex) {Notice("Не удалось вставить содержимое буфера. "+ex.Message);}
+            return false;
         }
-        void Preview(Mark mark) { OpenWebPage(mark); }
+        void SavedSites() {
+            var sites=surface.Board.Marks.Where(m=>m.Kind=="link").ToArray();
+            var sheet=new Sheet("Сайты доски","Выберите сайт, чтобы открыть его в браузере",400,360);
+            var list=sheet.Put(new ListBox{DisplayMember="Text",HorizontalScrollbar=true},22,96,356,196);
+            list.Items.AddRange(sites);
+            if(sites.Length>0)list.SelectedIndex=0;
+            else sheet.Caption("На этой доске пока нет закреплённых сайтов.",24,96,350);
+            sheet.Footer("Открыть",()=>list.SelectedItem is Mark);
+            list.DoubleClick+=(s,e)=>{if(list.SelectedItem is Mark)sheet.AcceptButton.PerformClick();};
+            sheet.OnBoard(this,result=>{if(result==DialogResult.OK)Preview((Mark)list.SelectedItem);});
+        }
+        void Preview(Mark mark) {
+            if(mark.Kind=="text"&&mark.Format!=null&&!String.IsNullOrEmpty(mark.Format.Link)) {
+                var link=mark.Copy();link.Kind="link";link.Text=mark.Format.Link;link.Format=null;
+                OpenWebPage(link);
+            } else OpenWebPage(mark);
+        }
         void Help() { Dialogs.Help(this); }
         void CanvasMenu(Point at) {
             contextAt=Logical(at);popup="canvas";Invalidate();

@@ -3,8 +3,6 @@ using System.Collections.Generic;
 using System.Drawing;
 using System.Drawing.Drawing2D;
 using System.Drawing.Imaging;
-using System.IO;
-using System.Runtime.CompilerServices;
 
 namespace Polya {
     sealed partial class Surface {
@@ -19,31 +17,6 @@ namespace Polya {
         public bool Erasing { get { return IsEraser(drag); } }
         bool HasTrail {get{return Erasing||drag=="laser";}}
         public static bool IsEraser(string tool) {return tool=="eraser"||tool=="pixel";}
-
-        sealed class PagePreview {
-            public readonly Bitmap Image;
-            public PagePreview(string base64) {
-                try {
-                    using(var bytes=new MemoryStream(Convert.FromBase64String(base64)))
-                    using(var source=System.Drawing.Image.FromStream(bytes)) {
-                        if((long)source.Width*source.Height<=16000000)Image=new Bitmap(source);
-                    }
-                } catch(ArgumentException) {} catch(FormatException) {}
-            }
-        }
-        static readonly ConditionalWeakTable<string,PagePreview> pagePreviews=new ConditionalWeakTable<string,PagePreview>();
-        static void DrawPinnedPage(Graphics g,Mark mark,RectangleF dest) {
-            var preview=pagePreviews.GetValue(mark.WebImage,value=>new PagePreview(value)).Image;
-            if(preview==null)return;
-            var state=g.Save();
-            g.SetClip(dest,CombineMode.Intersect);
-            g.TranslateTransform(dest.X,dest.Y);
-            g.ScaleTransform(dest.Width/preview.Width,dest.Height/preview.Height);
-            g.DrawImage(preview,new Rectangle(0,0,preview.Width,preview.Height));
-            if(mark.WebInk!=null)using(var pen=Art.Pen(Art.Purple,2.6f))
-                foreach(var line in mark.WebInk)Workspace.Stroke(g,pen,line,preview.Width,preview.Height);
-            g.Restore(state);
-        }
 
         void AddTrail(PointF end) {
             if(eraseTail.Count>0&&Ink.Distance(eraseTail[eraseTail.Count-1],end)*Board.Zoom<1)return;
@@ -117,6 +90,10 @@ namespace Polya {
                 DrawBoardText(g,mark,view,24);
                 return;
             }
+            if(mark.Kind=="ink"||mark.Kind=="line"||mark.Kind=="arrow") {
+                DrawMark(g,mark,view,24);
+                return;
+            }
             var region=RectangleF.Intersect(view,VisualBounds(mark));
             if(region.Width<=0||region.Height<=0)return;
             float density=Math.Min(Board.Zoom*DeviceScale,2048/Math.Max(region.Width,region.Height));
@@ -176,6 +153,7 @@ namespace Polya {
                 shape.StartFigure();shape.AddEllipse(a.X-ra,a.Y-ra,2*ra,2*ra);
                 if(length<.001f)continue;
                 float nx=dy/length,ny=-dx/length;
+                shape.StartFigure();
                 shape.AddPolygon(new[]{new PointF(a.X+nx*ra,a.Y+ny*ra),new PointF(b.X+nx*rb,b.Y+ny*rb),
                     new PointF(b.X-nx*rb,b.Y-ny*rb),new PointF(a.X-nx*ra,a.Y-ny*ra)});
                 shape.StartFigure();shape.AddEllipse(b.X-rb,b.Y-rb,2*rb,2*rb);

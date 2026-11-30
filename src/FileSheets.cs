@@ -49,8 +49,8 @@ namespace Polya {
         string directory;
         int revision;
         public string Chosen {get;private set;}
-        FileSheet(bool saving,string initial,string suggested,bool images=false,bool attachment=false):base(attachment?"Сохранить вложение":images?"Вставить изображение":saving?"Сохранить тетрадь":"Открыть тетрадь",
-            attachment?"Выберите папку и имя файла":images?"Выберите файл PNG или JPEG":"Файлы .polya на компьютере и подключённых дисках",690,554) {
+        FileSheet(bool saving,string initial,string suggested,bool images=false,bool attachment=false):base(attachment?"Сохранить вложение":images?"Вставить фото или видео":saving?"Сохранить тетрадь":"Открыть тетрадь",
+            attachment?"Выберите папку и имя файла":images?"Изображения, MP4, WebM и OGV":"Файлы .polya на компьютере и подключённых дисках",690,554) {
             save=saving;this.images=images;this.attachment=attachment;
             var documents=Environment.GetFolderPath(Environment.SpecialFolder.MyDocuments);
             if(String.IsNullOrEmpty(documents)||!Directory.Exists(documents)) documents=Environment.CurrentDirectory;
@@ -107,7 +107,7 @@ namespace Polya {
         }
         bool Matches(string file) {
             string ext=Path.GetExtension(file).ToLowerInvariant();
-            return attachment|| (images?ext==".png"||ext==".jpg"||ext==".jpeg":ext==".polya");
+            return attachment|| (images?BoardMedia.IsImage(file)||BoardMedia.VideoType(file)!=null:ext==".polya");
         }
         Entry[] Entries(string location) {
             if(location==null) return Directory.GetLogicalDrives().Select(path=>new Entry(path,true)).ToArray();
@@ -138,7 +138,7 @@ namespace Polya {
                 string combined=Path.GetFullPath(Path.IsPathRooted(value)?value:Path.Combine(directory,value));
                 if(Directory.Exists(combined)) {Go(combined);return false;}
                 if(save&&!attachment&&!Path.GetExtension(combined).Equals(".polya",StringComparison.OrdinalIgnoreCase)) combined+=".polya";
-                if(images&&!Matches(combined)) {message.Text="Выберите файл PNG или JPEG.";return false;}
+                if(images&&!Matches(combined)) {message.Text="Выберите изображение или видео.";return false;}
                 if(!save&&!File.Exists(combined)) {message.Text="Файл не найден.";return false;}
                 if(save&&!Directory.Exists(Path.GetDirectoryName(combined))) {message.Text="Папка для сохранения недоступна.";return false;}
                 if(save&&File.Exists(combined)&&Prompts.Confirm(this,"Заменить существующий файл?",Path.GetFileName(combined),"Заменить")!=DialogResult.Yes) return false;

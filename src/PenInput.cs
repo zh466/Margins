@@ -6,9 +6,9 @@ using System.Windows.Forms;
 namespace Polya {
     sealed partial class Workspace {
         internal const int PointerUpdate=0x245,PointerDown=0x246,PointerUp=0x247,PointerCaptureChanged=0x24c;
-        internal const int Pen=3,Touch=2,PressureMask=1,Inverted=2,Eraser=4,Canceled=0x8000;
+        internal const int Pen=3,Touch=2,PressureMask=1,Inverted=2,Eraser=4,InContact=4,Canceled=0x8000;
         uint penId;
-        int penPointerTime;
+        PenSampleOrder penOrder;
         string beforePenEraser;
         readonly PenInfo[] penHistory=new PenInfo[64];
 
@@ -38,6 +38,29 @@ namespace Polya {
         [DllImport("user32.dll")]
         internal static extern bool GetPointerPenInfoHistory(uint id,ref uint entries,[Out] PenInfo[] data);
 
+        internal struct PenSampleOrder {
+            public PointerInfo Last {get;private set;}
+            public void Start(PointerInfo first) { Last=first; }
+            public bool Accept(PointerInfo incoming) {
+                if(incoming.Id!=Last.Id||incoming.Source!=Last.Source||incoming.Type!=Pen||
+                    (incoming.Flags&(InContact|Canceled))!=InContact)return false;
+                if(incoming.PerformanceCount!=0&&Last.PerformanceCount!=0) {
+                    if(incoming.PerformanceCount<=Last.PerformanceCount)return false;
+                } else {
+                    int elapsed=unchecked(incoming.Time-Last.Time);
+                    if(elapsed<0||elapsed==0&&unchecked((int)(incoming.Frame-Last.Frame))<=0)return false;
+                }
+                Last=incoming;return true;
+            }
+        }
+        internal static int ReadPenBatch(PenInfo sample,PenInfo[] buffer) {
+            uint count=(uint)buffer.Length;
+            if(sample.Pointer.Count>1&&GetPointerPenInfoHistory(sample.Pointer.Id,ref count,buffer)&&count>0)
+                return (int)Math.Min(count,(uint)buffer.Length);
+            buffer[0]=sample;
+            return 1;
+        }
+
         protected override void WndProc(ref Message msg) {
             int type;
             uint id=(uint)(msg.WParam.ToInt64()&0xffff);
@@ -59,7 +82,7 @@ namespace Polya {
                 bool ink=tool=="pen"||Surface.IsEraser(tool)||tablet.EraserEnd&&(sample.Flags&(Inverted|Eraser))!=0;
                 if(!ink)return false;
                 Focus();
-                penId=id;penPointerTime=sample.Pointer.Time;
+                penId=id;penOrder.Start(sample.Pointer);
                 surface.PenContact=true;
                 if(tablet.EraserEnd&&(sample.Flags&(Inverted|Eraser))!=0) {beforePenEraser=tool;surface.Tool="eraser";}
                 StopZoom();
@@ -70,29 +93,28 @@ namespace Polya {
                 return true;
             }
             if(penId==0||id!=penId)return false;
-            if(!GetPointerPenInfo(id,out sample)) {if(message==PointerUp)EndPen();return true;}
+            if(!GetPointerPenInfo(id,out sample)) {if(message==PointerUp)FinishPen();return true;}
             if((sample.Pointer.Flags&Canceled)!=0||!surface.Dragging) {
                 EndPen();Invalidate();return true;
             }
-            if(message==PointerUpdate) {
-                var dirty=RectangleF.Empty;
-                uint count=(uint)penHistory.Length;
-                if(sample.Pointer.Count>1&&sample.Pointer.Count<=count&&GetPointerPenInfoHistory(id,ref count,penHistory)) {
-                    for(int i=(int)count-1;i>=0;i--) {
-                        if(penHistory[i].Pointer.Time<penPointerTime)continue;
-                        var sampleDamage=TrackPen(penHistory[i]);
-                        if(!sampleDamage.IsEmpty)dirty=dirty.IsEmpty?sampleDamage:RectangleF.Union(dirty,sampleDamage);
-                    }
-                }
-                else dirty=TrackPen(sample);
-                if(!dirty.IsEmpty)Dirty(dirty);
-                penPointerTime=sample.Pointer.Time;
-            } else if(message==PointerUp) {
-                bool inking=surface.Inking;
-                surface.OnUp(Logical(PointToClient(sample.Pointer.Pixel)),false);
-                EndPen();if(!inking)ViewChanged();
+            var dirty=RectangleF.Empty;
+            int count=ReadPenBatch(sample,penHistory);
+            for(int i=count-1;i>=0;i--) {
+                var next=penHistory[i];
+                if(!penOrder.Accept(next.Pointer))continue;
+                var damage=TrackPen(next);
+                if(!damage.IsEmpty)dirty=dirty.IsEmpty?damage:RectangleF.Union(dirty,damage);
             }
+            if(!dirty.IsEmpty)Dirty(dirty);
+            if(message==PointerUp)FinishPen();
             return true;
+        }
+        void FinishPen() {
+            bool inking=surface.Inking;
+            // The release packet can already contain hover coordinates.
+            surface.OnUp(Logical(PointToClient(penOrder.Last.Pixel)),false);
+            EndPen();
+            if(!inking)ViewChanged();
         }
         RectangleF TrackPen(PenInfo sample) {
             UpdatePenForce(sample);

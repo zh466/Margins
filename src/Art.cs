@@ -8,8 +8,8 @@ using System.Globalization;
 namespace Polya {
     static class Art {
         static readonly Dictionary<string,Color> colors=new Dictionary<string,Color>();
-        public static readonly Color Ink=C("#1F2025"), Muted=C("#5F606A"), Fade=C("#8B8A97"), Line=C("#E7E7ED"),
-            Purple=C("#6965DB"), Pale=C("#E5E3FE"), White=Color.White, Paper=C("#F8F8FA"), Sidebar=C("#F1F0F5"), Dark=C("#242336");
+        public static readonly Color Ink=StudioTheme.Text, Muted=StudioTheme.Secondary, Fade=StudioTheme.Hint, Line=StudioTheme.Border,
+            Purple=StudioTheme.Action, Pale=StudioTheme.Selection, White=StudioTheme.Surface, Paper=StudioTheme.Background, Sidebar=StudioTheme.Hover, Dark=StudioTheme.Navigation;
         static readonly Dictionary<string,Font> fonts=new Dictionary<string,Font>();
         public static Color C(string hex) {
             Color color;
@@ -22,12 +22,25 @@ namespace Polya {
             return Int32.TryParse(hex.Substring(1),NumberStyles.HexNumber,CultureInfo.InvariantCulture,out rgb)?Color.FromArgb(unchecked((int)0xff000000)|rgb):fallback;
         }
         public static Font Font(float px,bool bold=false,bool mono=false,string sample=null) {
-            bool cyrillic=BoardFonts.IsCyrillic(sample);
-            string key=(mono?"m":cyrillic?"c":"l")+(bold?"b":"")+px.ToString(CultureInfo.InvariantCulture);
+            string key=(mono?"m":"ui")+(bold?"b":"")+px.ToString(CultureInfo.InvariantCulture);
             Font f;
             if(!fonts.TryGetValue(key,out f)) fonts[key]=f=mono?new Font("Consolas",px,bold?FontStyle.Bold:FontStyle.Regular,GraphicsUnit.Pixel):
-                BoardFonts.Create(px,bold,cyrillic);
+                BoardFonts.Create(px,bold);
             return f;
+        }
+        public static bool SameTextFormat(TextFormat left,TextFormat right) {
+            left=left??new TextFormat();right=right??new TextFormat();
+            return left.Family==right.Family&&left.Size==right.Size&&left.Bold==right.Bold&&left.Italic==right.Italic&&
+                left.Align==right.Align&&left.List==right.List&&left.Leading==right.Leading&&left.Alpha==right.Alpha&&
+                left.Ink==right.Ink&&left.Highlight==right.Highlight&&left.Link==right.Link;
+        }
+        public static Font BoardTextFont(TextFormat format,float px) {
+            if(format==null)return NoteFont(px);
+            var style=format.Style();
+            string key="formatted:"+format.Family+":"+px.ToString(CultureInfo.InvariantCulture)+":"+(int)style;
+            Font font;
+            if(!fonts.TryGetValue(key,out font)) fonts[key]=font=new Font(format.Family,px,style,GraphicsUnit.Pixel);
+            return font;
         }
         public static Font NoteFont(float px) {
             string key="n"+px.ToString(CultureInfo.InvariantCulture);

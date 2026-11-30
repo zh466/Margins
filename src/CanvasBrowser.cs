@@ -6,6 +6,7 @@ using System.Drawing.Imaging;
 using System.IO;
 using System.Globalization;
 using System.Linq;
+using System.Runtime.InteropServices;
 using System.Threading.Tasks;
 using System.Windows.Forms;
 using Microsoft.Web.WebView2.Core;
@@ -21,11 +22,17 @@ namespace Polya {
         Point resizeOrigin;
         Rectangle resizeStart;
         BrowserChrome browserChrome;
+        float browserFit=1;
+        double browserFloatingZoom=1;
+        bool browserWasPinned;
+        float BrowserDisplayScale() {return BrowserContentScale()*browserFit;}
 
         // Use the physical window's dimensions and the page magnification together.
         // Dividing the two retains its viewport size in CSS pixels.
+        bool BrowserAnchored {get{return browserMark!=null&&(browserMark.PinnedWeb||BoardMedia.IsVideo(browserMark));}}
         float BrowserContentScale() {
-            if(browserMark==null||!browserMark.PinnedWeb)return 1;
+            if(!BrowserAnchored)return 1;
+            if(BoardMedia.IsVideo(browserMark))return surface.Board.Zoom;
             float nominal=browserMark.BrowserWidth??Math.Max(370,Math.Min(760,browserMark.W));
             return Math.Max(.025f,surface.Board.Zoom*browserMark.W/nominal);
         }
@@ -136,13 +143,54 @@ namespace Polya {
         void PinBrowser(Mark mark,Rectangle bounds,Uri address) {
             var rect=BrowserWorld(bounds);
             float priorScale=BrowserContentScale();
-            double pageZoom=browserMark!=null&&browserMark.PinnedWeb?(browserMark.BrowserPageZoom??1):(browserChrome==null?1:browserChrome.View.ZoomFactor);
+            double pageZoom=browserMark!=null&&browserMark.PinnedWeb?(browserMark.BrowserPageZoom??1):browserFloatingZoom;
             StoreBrowser(mark,m=>{
                 m.PinnedWeb=true;m.X=rect.X;m.Y=rect.Y;m.W=rect.Width;m.H=rect.Height;
                 m.BrowserWidth=bounds.Width/(scale*priorScale);m.BrowserHeight=bounds.Height/(scale*priorScale);
                 m.BrowserPageZoom=pageZoom;m.Text=address.AbsoluteUri;
             });
             Invalidate();
+        }
+        sealed class BrowserPanel : Panel {
+            [StructLayout(LayoutKind.Sequential)]
+            struct WindowPosition {
+                public IntPtr Handle,InsertAfter;
+                public int X,Y,Width,Height;
+                public uint Flags;
+            }
+            protected override void WndProc(ref Message message) {
+                if(message.Msg==0x46&&message.LParam!=IntPtr.Zero) { // WM_WINDOWPOSCHANGING
+                    var position=(WindowPosition)Marshal.PtrToStructure(message.LParam,typeof(WindowPosition));
+                    position.Flags|=0x100; // SWP_NOCOPYBITS
+                    Marshal.StructureToPtr(position,message.LParam,false);
+                }
+                base.WndProc(ref message);
+            }
+        }
+        Rectangle browserClip;
+        Rectangle BrowserViewport() {
+            int top=(int)Math.Ceiling(68*scale)+1;
+            return Rectangle.FromLTRB(0,top,ClientSize.Width,Math.Max(top,ClientSize.Height));
+        }
+        void SetBrowserBounds(Panel holder,Rectangle bounds) {
+            var previous=holder.Bounds;
+            if(previous!=bounds)holder.Bounds=bounds;
+            var clip=Rectangle.Intersect(bounds,BrowserViewport());
+            clip.Offset(-bounds.X,-bounds.Y);
+            bool clipped=clip!=new Rectangle(Point.Empty,bounds.Size);
+            if(clipped&&(holder.Region==null||clip!=browserClip)||!clipped&&holder.Region!=null) {
+                var old=holder.Region;
+                var region=clipped?new Region(clip):null;
+                if(region!=null&&(clip.Width<=0||clip.Height<=0))region.MakeEmpty();
+                holder.Region=region;browserClip=clip;
+                if(old!=null)old.Dispose();
+                Invalidate(previous);
+            }
+            if(previous!=bounds) {
+                Invalidate(previous);
+                Invalidate(bounds);
+                holder.Invalidate(true);
+            }
         }
         Rectangle BrowserBounds() {
             var display=surface.ScreenRect(browserMark.Bounds);
@@ -161,23 +209,25 @@ namespace Polya {
         void AlignWebInk() {
             if(browserHost==null||browserInk==null||IsDisposed)return;
             var web=browserHost.Controls.OfType<WebView2>().FirstOrDefault();
-            if(web==null||!web.Visible||canvasPanel!=null||popup!=null){browserInk.Hide();return;}
+            if(web==null||!web.Visible){browserInk.Hide();return;}
             var full=web.RectangleToScreen(web.ClientRectangle);
-            var clip=Rectangle.Intersect(full,RectangleToScreen(ClientRectangle));
-            browserInk.Place(this,full,clip,scale*BrowserContentScale());
+            var clip=Rectangle.Intersect(full,RectangleToScreen(BrowserViewport()));
+            browserInk.Place(this,full,clip,scale*BrowserDisplayScale());
         }
         protected override void OnLocationChanged(EventArgs e) {base.OnLocationChanged(e);AlignWebInk();}
         protected override void OnVisibleChanged(EventArgs e) {base.OnVisibleChanged(e);AlignWebInk();}
         void AddBrowserMoveHandle(Control handle,Panel holder,Mark mark,WebView2 browser) {
             handle.MouseDown+=(s,e)=>{
-                if(e.Button!=MouseButtons.Left)return;
+                if(e.Button!=MouseButtons.Left||browserFit<1)return;
                 resizingBrowser=true;resizeOrigin=handle.PointToScreen(e.Location);
                 resizeStart=holder.Bounds;handle.Capture=true;
             };
             handle.MouseMove+=(s,e)=>{
                 if(!resizingBrowser||!handle.Capture)return;
                 var at=handle.PointToScreen(e.Location);
-                holder.Location=new Point(resizeStart.X+at.X-resizeOrigin.X,resizeStart.Y+at.Y-resizeOrigin.Y);
+                var next=new Rectangle(resizeStart.X+at.X-resizeOrigin.X,
+                    Math.Max(BrowserViewport().Top,resizeStart.Y+at.Y-resizeOrigin.Y),resizeStart.Width,resizeStart.Height);
+                SetBrowserBounds(holder,next);
                 browserFloatingBounds=holder.Bounds;
                 AlignWebInk();
             };
@@ -198,7 +248,7 @@ namespace Polya {
             bool vertical=edge==DockStyle.Top||edge==DockStyle.Bottom;
             var grip=new Panel{Dock=edge,Width=7,Height=7,Cursor=vertical?Cursors.SizeNS:Cursors.SizeWE,BackColor=Art.Line};
             grip.MouseDown+=(s,e)=>{
-                if(e.Button!=MouseButtons.Left)return;
+                if(e.Button!=MouseButtons.Left||browserFit<1)return;
                 resizingBrowser=true;resizeOrigin=grip.PointToScreen(e.Location);resizeStart=holder.Bounds;grip.Capture=true;
             };
             grip.MouseMove+=(s,e)=>{
@@ -210,10 +260,10 @@ namespace Polya {
                 switch(edge) {
                     case DockStyle.Left:left=Math.Min(right-minW,Math.Max(0,left+dx));break;
                     case DockStyle.Right:right=Math.Max(left+minW,Math.Min(ClientSize.Width,right+dx));break;
-                    case DockStyle.Top:top=Math.Min(bottom-minH,Math.Max(0,top+dy));break;
+                    case DockStyle.Top:top=Math.Min(bottom-minH,Math.Max(BrowserViewport().Top,top+dy));break;
                     case DockStyle.Bottom:bottom=Math.Max(top+minH,Math.Min(ClientSize.Height,bottom+dy));break;
                 }
-                holder.Bounds=Rectangle.FromLTRB(left,top,right,bottom);
+                SetBrowserBounds(holder,Rectangle.FromLTRB(left,top,right,bottom));
                 browserFloatingBounds=holder.Bounds;
                 AlignWebInk();
             };
@@ -228,30 +278,19 @@ namespace Polya {
             holder.Controls.Add(grip);grip.BringToFront();
         }
 
-        internal static void Stroke(Graphics g,Pen pen,IList<float> line,int w,int h) {
-            if(line.Count==2) {Art.Dot(g,pen.Color,line[0]*w,line[1]*h,pen.Width/2);return;}
-            if(line.Count<4)return;
-            var points=new PointF[line.Count/2];
-            for(int i=0;i<points.Length;i++)points[i]=new PointF(line[2*i]*w,line[2*i+1]*h);
-            if(points.Length==2)g.DrawLine(pen,points[0],points[1]);else g.DrawCurve(pen,points,.4f);
-        }
-
         protected override void OnDragEnter(DragEventArgs e) { OnDragOver(e); }
         protected override void OnDragOver(DragEventArgs e) {
             if(page!=ScreenPage.Board||presenting||e.Data==null)return;
             if((e.AllowedEffect&DragDropEffects.Copy)!=0&&(e.Data.GetDataPresent(DataFormats.FileDrop)||e.Data.GetDataPresent(DataFormats.UnicodeText)||e.Data.GetDataPresent("UniformResourceLocatorW")))
                 e.Effect=DragDropEffects.Copy;
         }
-        protected override async void OnDragDrop(DragEventArgs e) {
+        protected override void OnDragDrop(DragEventArgs e) {
             if(page!=ScreenPage.Board||presenting||e.Data==null)return;
             var board=surface.Board;
             var center=surface.World(Logical(PointToClient(new Point(e.X,e.Y))));
             var paths=e.Data.GetData(DataFormats.FileDrop) as string[];
             if(paths!=null) {
-                foreach(var file in paths.Take(12)) {
-                    await AttachToBoard(file,board,center);
-                    center=new PointF(center.X+26,center.Y+26);
-                }
+                InsertBoardFiles(paths,board,center);
                 return;
             }
             var value=e.Data.GetData(DataFormats.UnicodeText) as string;
@@ -260,18 +299,40 @@ namespace Polya {
                 if(url!=null)value=System.Text.Encoding.Unicode.GetString(url.ToArray()).TrimEnd('\0');
             }
             Uri uri;
-            if(value!=null&&Dialogs.Url(value.Trim(),out uri))surface.Add(Mark.Make("link",center.X,center.Y,285,94,uri.Host,uri.AbsoluteUri));
+            if(value!=null&&Dialogs.Url(value.Trim(),out uri))OpenBoardAddress(uri,center);
         }
-        async Task AttachToBoard(string file,Board board,PointF center) {
+        async void InsertBoardFiles(IEnumerable<string> paths,Board board,PointF center) {
+            var files=paths.Take(12).ToArray();
+            foreach(var file in files) {
+                if(IsDisposed||page!=ScreenPage.Board||surface.Board!=board)return;
+                await AttachToBoard(file,board,center,files.Length==1);
+                center=new PointF(center.X+26,center.Y+26);
+            }
+        }
+        async void OpenBoardAddress(Uri address,PointF center) {
+            var board=surface.Board;
+            if(BoardMedia.IsImage(address.AbsolutePath)||BoardMedia.VideoType(address.AbsolutePath)!=null) {
+                try {
+                    var media=await BoardMedia.Download(address,center);
+                    if(media!=null){OnMediaReady(board,()=>InsertMediaMark(media,true));return;}
+                } catch(Exception ex) {
+                    OnMediaReady(board,()=>Notice("Не удалось вставить медиа. "+ex.Message));
+                    return;
+                }
+            }
+            OnMediaReady(board,()=>{
+                ChooseTool("select");
+                OpenWebPage(Mark.Make("link",center.X,center.Y,285,94,address.Host,address.AbsoluteUri));
+            });
+        }
+        async Task AttachToBoard(string file,Board board,PointF center,bool previewVideo=true) {
             try {
                 var mark=await Task.Run(()=>{
                     var info=new FileInfo(file);
-                    if(!info.Exists||info.Length>16*1024*1024)throw new IOException("Поддерживаются файлы до 16 МБ.");
-                    switch(info.Extension.ToLowerInvariant()) {
-                        case ".png":case ".jpg":case ".jpeg":return LessonArt.Worksheet(info.FullName,center);
-                    }
+                    if(BoardMedia.IsImage(info.Name))return LessonArt.Worksheet(info.FullName,center);
+                    if(!info.Exists||info.Length>BoardMedia.FileLimit)throw new IOException("Поддерживаются файлы до 16 МБ.");
                     using(var input=info.Open(FileMode.Open,FileAccess.Read,FileShare.Read)) {
-                        if(input.Length>16*1024*1024)throw new IOException("Поддерживаются файлы до 16 МБ.");
+                        if(input.Length>BoardMedia.FileLimit)throw new IOException("Поддерживаются файлы до 16 МБ.");
                         var bytes=new byte[(int)input.Length];
                         int got=0;
                         while(got<bytes.Length) {
@@ -279,11 +340,25 @@ namespace Polya {
                             if(read==0)throw new IOException("Файл изменился при чтении.");
                             got+=read;
                         }
-                        return Mark.Make("attachment",center.X,center.Y,320,80,info.Name,Convert.ToBase64String(bytes));
+                        return BoardMedia.Attachment(info.Name,center,bytes);
                     }
                 });
-                if(!IsDisposed&&page==ScreenPage.Board&&surface.Board==board)surface.Add(mark);
-            } catch(Exception ex) {if(!IsDisposed)Notice("Не удалось добавить файл. "+ex.Message);}
+                OnMediaReady(board,()=>InsertMediaMark(mark,previewVideo));
+            } catch(Exception ex) {OnMediaReady(board,()=>Notice("Не удалось добавить файл. "+ex.Message));}
+        }
+        void OnMediaReady(Board board,Action action) {
+            if(IsDisposed||!IsHandleCreated)return;
+            if(InvokeRequired) {
+                try {BeginInvoke(new Action(()=>OnMediaReady(board,action)));}
+                catch(InvalidOperationException) {}
+                return;
+            }
+            if(page==ScreenPage.Board&&surface.Board==board&&!presenting)action();
+        }
+        void InsertMediaMark(Mark mark,bool previewVideo) {
+            surface.Add(mark);
+            ChooseTool("select");
+            if(previewVideo&&BoardMedia.IsVideo(mark))OpenWebPage(mark);
         }
         void SaveAttachment(Mark mark) {
             var destination=FileSheet.SaveAttachment(this,Path.GetFileName(mark.Title));
